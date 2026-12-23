@@ -13,11 +13,12 @@ en `/run/media/gt/ADATA/`:
 
 La release [GTC 1.0 Alpha](https://github.com/ElGtcraft9/GTC/releases/tag/v1.0-alpha)
 incluye las ISO Live e Installer. GitHub limita cada archivo a 2 GB, así que
-cada ISO se publica dividida en dos partes. Para reconstruirla:
+cada ISO se publica comprimida con zstd y dividida en dos partes. Para
+reconstruirla:
 
 ```sh
-cat GTC-Live-1.0-x86_64.iso.part-* > GTC-Live-1.0-x86_64.iso
-cat GTC-Installer-1.0-x86_64.iso.part-* > GTC-Installer-1.0-x86_64.iso
+cat GTC-Live-1.0-x86_64.iso.zst.part-* | zstd -d > GTC-Live-1.0-x86_64.iso
+cat GTC-Installer-1.0-x86_64.iso.zst.part-* | zstd -d > GTC-Installer-1.0-x86_64.iso
 sha256sum -c SHA256SUMS.txt
 ```
 
