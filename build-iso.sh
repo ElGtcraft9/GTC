@@ -1,0 +1,178 @@
+#!/bin/bash
+# Builds GTC: the console root filesystem, the initramfs, the kernel with it
+# embedded, and two bootable UEFI ISOs: the live console and the installer.
+# Everything lands in /run/media/gt/ADATA/horizonos (and the ISOs in
+# /run/media/gt/ADATA).
+set -euo pipefail
+
+ROOT=/run/media/gt/ADATA/horizonos
+BUILD=$ROOT/build
+KSRC=/run/media/gt/ADATA/linux-master
+KERNEL=$BUILD/kernel
+VERSION=${HORIZON_VERSION_DIR:-/run/media/gt/ADATA/horizon-launcher/versions/nightly-2026-12-06-11cd443}
+GAME_BIN=${HORIZON_GAME_BIN:-/run/media/gt/ADATA/horizon-build/target/fast/horizon-client}
+SHELL_BIN=$ROOT/shell/target/release/horizonos-shell
+TRAILER=${GTC_TRAILER_SRC:-/run/media/gt/ADATA/assets/Official Minecraft Trailer.mp4}
+GAME_RESOURCES=${HORIZON_RESOURCES:-/run/media/gt/ADATA/mc-26.4.1/resources}
+OUT=/run/media/gt/ADATA
+LIVE_ISO=$OUT/GTC-Live-1.0-x86_64.iso
+INSTALLER_ISO=$OUT/GTC-Installer-1.0-x86_64.iso
+
+export PATH=$ROOT/tools/bc/usr/bin:$PATH
+
+step() { echo; echo "== $* =="; }
+
+mkdir -p "$BUILD"
+
+step "shell (release)"
+if [ ! -x "$SHELL_BIN" ] || [ -n "$(find "$ROOT/shell/src" "$ROOT/shell/assets" "$ROOT/shell/Cargo.toml" -newer "$SHELL_BIN" -print -quit)" ]; then
+    (cd "$ROOT/shell" && cargo build --release)
+fi
+
+step "game"
+if [ ! -x "$GAME_BIN" ]; then
+    echo "missing game binary: $GAME_BIN" >&2
+    exit 1
+fi
+if [ ! -r "$TRAILER" ]; then
+    echo "missing hero trailer: $TRAILER" >&2
+    exit 1
+fi
+
+step "rootfs packages"
+SEEDS="bash,coreutils,util-linux,cage,mesa,vulkan-radeon,vulkan-swrast,vulkan-icd-loader,libinput,libdrm,wayland,libxkbcommon,fontconfig,freetype2,alsa-lib,alsa-utils,dhcpcd,iproute2,procps-ng,kmod,shadow,kbd,bluez,bluez-utils,pixman,dbus,e2fsprogs,findutils,grep,sed,gawk,systemd,ffmpeg,rsync,efibootmgr,dosfstools,libdisplay-info,seatd"
+# Every library the game links against gets its owning package.
+LIBS=$(ldd "$GAME_BIN" 2>/dev/null | awk '{print $3}' | grep '^/' | sort -u)
+for lib in $LIBS; do
+    pkg=$(pacman -Qoq "$lib" 2>/dev/null | head -1)
+    [ -n "$pkg" ] && SEEDS="$SEEDS,$pkg"
+done
+rm -rf "$BUILD/rootfs"
+python3 "$ROOT/tools/mkrootfs.py" "$BUILD/rootfs" \
+    --pkg-dir "$ROOT/tools/pkgs" \
+    --seeds "$SEEDS" \
+    --keep-list "$BUILD/rootfs-packages.txt" 2>&1 | tail -3
+
+step "overlay"
+cp -a "$ROOT/rootfs-overlay/." "$BUILD/rootfs/"
+install -m 0755 "$SHELL_BIN" "$BUILD/rootfs/usr/bin/horizonos-shell"
+install -m 0755 "$ROOT/rootfs-overlay/usr/bin/gtc-install" "$BUILD/rootfs/usr/bin/gtc-install"
+# A single-user appliance runs as root; setuid files owned by the build user
+# would drop back to that uid when exec'ed.
+find "$BUILD/rootfs" -type f -exec chmod a-s {} + 2>/dev/null || true
+
+step "game install"
+rm -rf "$BUILD/rootfs/usr/share/horizon"
+mkdir -p "$BUILD/rootfs/usr/share/horizon/.local/horizon-client/26.4.1"
+cp -a "$GAME_RESOURCES/." "$BUILD/rootfs/usr/share/horizon/.local/horizon-client/26.4.1/"
+cp -a "$VERSION/horizon-wasm-std.wasm" "$BUILD/rootfs/usr/share/horizon/" 2>/dev/null || true
+cp -a "$VERSION/mods" "$BUILD/rootfs/usr/share/horizon/mods" 2>/dev/null || true
+install -m 0755 "$GAME_BIN" "$BUILD/rootfs/usr/share/horizon/horizon-client"
+
+step "hero trailer"
+install -D -m 0644 "$TRAILER" "$BUILD/rootfs/usr/share/gtc/trailer.mp4"
+
+step "rootfs fixes"
+ldconfig -r "$BUILD/rootfs" 2>/dev/null || true
+mkdir -p "$BUILD/rootfs/var/lib/horizon/game" "$BUILD/rootfs/var/lib/gtc" \
+    "$BUILD/rootfs/var/log/gtc" "$BUILD/rootfs/media" "$BUILD/rootfs/efi"
+rm -rf "$BUILD/rootfs/var/lib/horizonos"
+echo "name:Gtc9355" > "$BUILD/rootfs/var/lib/horizon/game/horizon-player.txt"
+cat > "$BUILD/rootfs/var/lib/gtc/settings.conf" <<EOF
+# GTC account and display settings
+username=Gtc9355
+volume=70
+vibration=1
+ui_scale=1
+EOF
+# An empty fstab is fine on the live system; the installer writes the disk's.
+: > "$BUILD/rootfs/etc/fstab"
+cat > "$BUILD/rootfs/etc/nsswitch.conf" <<EOF
+passwd: files
+group: files
+hosts: files dns
+EOF
+mkdir -p "$BUILD/rootfs/etc/fonts"
+printf '<?xml version="1.0"?>\n<!DOCTYPE fontconfig SYSTEM "fonts.dtd">\n<fontconfig><cachedir>/var/cache/fontconfig</cachedir></fontconfig>\n' > "$BUILD/rootfs/etc/fonts/local.conf"
+head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$BUILD/rootfs/etc/machine-id"
+
+step "rootfs image"
+USED=$(du -sB1 "$BUILD/rootfs" | cut -f1)
+SIZE=$((USED + USED / 3 + 512 * 1024 * 1024))
+SIZE=$(( (SIZE / (64 * 1024 * 1024) + 1) * 64 * 1024 * 1024 ))
+rm -f "$BUILD/rootfs.ext4"
+truncate -s "$SIZE" "$BUILD/rootfs.ext4"
+# mkrootfs copies files as the host user (no root here), so the image would
+# store that uid/gid and setuid tools would break for root. unshare -r maps
+# the host user to uid 0 inside the namespace, so the image gets root:root.
+unshare -r mkfs.ext4 -q -F -L GTCROOT -d "$BUILD/rootfs" "$BUILD/rootfs.ext4"
+echo "rootfs.ext4: $(du -h "$BUILD/rootfs.ext4" | cut -f1), $(du -sh "$BUILD/rootfs" | cut -f1) used"
+
+step "initramfs"
+rm -rf "$BUILD/initramfs"
+mkdir -p "$BUILD/initramfs/dev"
+gcc -static -nostdlib -ffreestanding -fno-stack-protector -fno-pic -no-pie -march=x86-64 -mtune=generic -O2 -Wall -Wextra -o "$BUILD/initramfs/init" "$ROOT/initramfs/init.c"
+(cd "$BUILD/initramfs" && find . | cpio -o -H newc 2>/dev/null | gzip -9) > "$BUILD/initramfs.cpio.gz"
+ls -l "$BUILD/initramfs.cpio.gz"
+
+step "kernel with the initramfs and the GTC boot logo"
+cp "$BUILD/logo-224.ppm" "$KSRC/drivers/video/logo/logo_linux_clut224.ppm"
+cd "$KSRC"
+scripts/config --file "$KERNEL/.config" --set-str INITRAMFS_SOURCE "$BUILD/initramfs.cpio.gz"
+# VirtualBox's default VMSVGA adapter needs vmwgfx; simpledrm is a safe
+# fallback for firmware framebuffers on other UEFI machines.
+scripts/config --file "$KERNEL/.config" -e DRM_VMWGFX -e SYSFB_SIMPLEFB
+make O="$KERNEL" olddefconfig >/dev/null
+make O="$KERNEL" -j"$(nproc)" bzImage 2>&1 | tail -2
+
+
+step "EFI boot image"
+rm -rf "$BUILD/efi-root" "$BUILD/efi.img"
+mkdir -p "$BUILD/efi-root/EFI/BOOT"
+cp "$KERNEL/arch/x86/boot/bzImage" "$BUILD/efi-root/EFI/BOOT/BOOTX64.EFI"
+truncate -s 64M "$BUILD/efi.img"
+mkfs.vfat -F 32 -n GTCESP "$BUILD/efi.img" >/dev/null
+mcopy -i "$BUILD/efi.img" -s "$BUILD/efi-root/EFI" ::
+
+step "ISO tree"
+rm -rf "$BUILD/iso"
+mkdir -p "$BUILD/iso/gtc"
+cp "$BUILD/rootfs.ext4" "$BUILD/iso/gtc/"
+cp "$KERNEL/arch/x86/boot/bzImage" "$BUILD/iso/gtc/BOOTX64.EFI"
+cp "$BUILD/efi.img" "$BUILD/iso/efi.img"
+mkdir -p "$BUILD/iso/EFI/BOOT"
+cp "$KERNEL/arch/x86/boot/bzImage" "$BUILD/iso/EFI/BOOT/BOOTX64.EFI"
+cat > "$BUILD/iso/gtc/README.txt" <<EOF
+GTC 1.0 - a console OS for the PC.
+Built $(date -u +%Y-%m-%dT%H:%MZ).
+Boots UEFI. Local account: Gtc9355 (change it in Ajustes > Cuenta).
+EOF
+
+build_iso() {
+    local out=$1 volid=$2 extra=$3
+    rm -f "$out"
+    touch "$BUILD/iso/gtc/INSTALLER"
+    if [ "$extra" != "installer" ]; then
+        rm -f "$BUILD/iso/gtc/INSTALLER"
+    fi
+    # Create a real GPT with an EFI System Partition instead of only an
+    # El Torito entry: USB image writers require a partition table, and UEFI
+    # firmware boots the FAT32 ESP directly when the ISO is written to a stick.
+    xorriso -as mkisofs \
+        -iso-level 3 -full-iso9660-filenames \
+        -volid "$volid" \
+        -eltorito-alt-boot -e efi.img -no-emul-boot \
+        -efi-boot-part --efi-boot-image \
+        -o "$out" "$BUILD/iso" 2>&1 | tail -2
+    ls -lh "$out"
+}
+
+step "live ISO"
+build_iso "$LIVE_ISO" GTCLIVE live
+
+step "installer ISO"
+build_iso "$INSTALLER_ISO" GTCINSTALL installer
+
+rm -f "$OUT/HorizonOS-1.0-x86_64.iso" "$BUILD/HorizonOS-test.iso"
+step "done"
+ls -lh "$LIVE_ISO" "$INSTALLER_ISO"

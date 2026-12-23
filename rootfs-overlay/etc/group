@@ -1,0 +1,8 @@
+root:x:0:root
+wheel:x:998:gt
+users:x:982:gt
+video:x:983:gt
+audio:x:995:gt
+input:x:996:gt
+render:x:997:gt
+gt:x:1000:gt

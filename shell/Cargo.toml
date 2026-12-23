@@ -1,0 +1,17 @@
+[package]
+name = "horizonos-shell"
+version = "1.0.0"
+edition = "2021"
+description = "HorizonOS console shell: the home screen of a PC that boots like a console"
+
+[dependencies]
+tiny-skia = "0.11"
+fontdue = "0.9"
+png = "0.17"
+libc = "0.2"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"

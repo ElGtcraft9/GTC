@@ -1,0 +1,20 @@
+# Build output, binaries and third-party game assets stay local.
+build/
+bin/
+client.jar
+server.jar
+resources-26.4.1/
+
+# Rust build artifacts.
+shell/target/
+
+# Bundled test VM and package caches.
+tools/qemu-root/
+tools/qemu-pkgs/
+tools/.mirror/
+tools/__pycache__/
+__pycache__/
+
+# Release artifacts.
+*.iso
+*.iso.part-*
