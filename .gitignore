@@ -15,8 +15,6 @@ tools/.mirror/
 tools/__pycache__/
 __pycache__/
 
-# Release artifacts. The local ISO/ copies are hardlinked to the built ISOs
-# and stay out of Git because GitHub rejects files larger than 100 MB.
+# Release artifacts.
 *.iso
 *.iso.part-*
-ISO/*.iso
