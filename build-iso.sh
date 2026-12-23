@@ -122,6 +122,30 @@ scripts/config --file "$KERNEL/.config" --set-str INITRAMFS_SOURCE "$BUILD/initr
 # VirtualBox's default VMSVGA adapter needs vmwgfx; simpledrm is a safe
 # fallback for firmware framebuffers on other UEFI machines.
 scripts/config --file "$KERNEL/.config" -e DRM_VMWGFX -e SYSFB_SIMPLEFB
+# Sound: HDA controllers without their codec parsers enumerate no PCM at all,
+# which is why games saw no output device. Cover every common HDA codec,
+# AC'97 (older VirtualBox) and USB audio, and keep plenty of PCM minors.
+scripts/config --file "$KERNEL/.config" \
+    -e SND -e SND_PCM -e SND_DYNAMIC_MINORS \
+    -e SND_HDA -e SND_HDA_INTEL -e SND_HDA_GENERIC -e SND_HDA_RECONFIG \
+    -e SND_HDA_CODEC_ANALOG -e SND_HDA_CODEC_SIGMATEL -e SND_HDA_CODEC_VIA \
+    -e SND_HDA_CODEC_CONEXANT -e SND_HDA_CODEC_SENARYTECH \
+    -e SND_HDA_CODEC_CA0110 -e SND_HDA_CODEC_CA0132 \
+    -e SND_HDA_CODEC_CMEDIA -e SND_HDA_CODEC_CM9825 -e SND_HDA_CODEC_SI3054 \
+    -e SND_HDA_CODEC_REALTEK -e SND_HDA_CODEC_CIRRUS -e SND_HDA_CODEC_HDMI \
+    -e SND_HDA_CODEC_HDMI_GENERIC -e SND_HDA_CODEC_HDMI_SIMPLE \
+    -e SND_HDA_CODEC_HDMI_INTEL -e SND_HDA_CODEC_HDMI_ATI \
+    -e SND_HDA_CODEC_HDMI_NVIDIA -e SND_HDA_CODEC_HDMI_NVIDIA_MCP \
+    -e SND_INTEL8X0 -e SND_AC97_CODEC -e SND_USB_AUDIO
+# Input: generic HID covers standard USB keyboards and mice; the vendor
+# drivers add the special keys, high-resolution wheels and touchpads that
+# otherwise look dead. vmmouse helps VirtualBox's PS/2 pointer.
+scripts/config --file "$KERNEL/.config" \
+    -e HID_GENERIC -e HID_LOGITECH -e HID_LOGITECH_DJ -e HID_LOGITECH_HIDPP \
+    -e HID_MICROSOFT -e HID_APPLE -e HID_CHERRY -e HID_CORSAIR \
+    -e HID_RAZER -e HID_MULTITOUCH -e HID_ELAN -e HID_WACOM \
+    -e HID_PLAYSTATION -e HID_SONY -e HID_NINTENDO -e HID_STEAM \
+    -e MOUSE_PS2_VMMOUSE
 make O="$KERNEL" olddefconfig >/dev/null
 make O="$KERNEL" -j"$(nproc)" bzImage 2>&1 | tail -2
 

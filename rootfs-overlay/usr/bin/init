@@ -1,0 +1,79 @@
+#!/bin/bash
+# GTC: the console's first process. One appliance account, no desktop, no
+# display manager: the shell owns the screen and starts the game.
+export PATH=/usr/local/bin:/usr/bin:/usr/sbin:/bin:/sbin
+export HOME=/root
+export TERM=linux
+export LANG=C.UTF-8
+export LC_ALL=C.UTF-8
+
+mkdir -p /proc /sys /dev /run /run/gtc /run/dbus /tmp /var/log/gtc /dev/shm
+mountpoint -q /proc || mount -t proc proc /proc
+mountpoint -q /sys || mount -t sysfs sys /sys
+mountpoint -q /dev || mount -t devtmpfs -o mode=0755 dev /dev
+mountpoint -q /run || mount -t tmpfs -o mode=0755 tmpfs /run
+mountpoint -q /tmp || mount -t tmpfs -o mode=1777 tmpfs /tmp
+mkdir -p /run/gtc /run/dbus /dev/shm
+chmod 1777 /dev/shm
+echo gtc > /etc/hostname
+
+# The shell owns the screen: no kernel chatter over it and no blanking.
+echo 0 > /proc/sys/kernel/printk 2>/dev/null
+
+# A crisp console font when the package is there.
+setfont ter-v24n >/dev/null 2>&1 || true
+
+# Device management: DRM, input, sound, network and USB devices all appear
+# through udev. The kiosk compositor later needs working seat/DRM nodes.
+/usr/lib/systemd/systemd-udevd --daemon 2>/dev/null
+udevadm trigger --action=add >/dev/null 2>&1
+udevadm settle --timeout=15 >/dev/null 2>&1
+
+# Wait for the display: on some machines the GPU driver probes a moment
+# after udev has settled.
+for _ in $(seq 1 50); do
+    [ -e /dev/fb0 ] && break
+    sleep 0.2
+done
+
+# UEFI variables, so the installer can add a boot entry.
+mountpoint -q /sys/firmware/efi/efivars || \
+    mount -t efivarfs efivarfs /sys/firmware/efi/efivars >/dev/null 2>&1
+
+# Sound: restore the saved mixer, or initialise every card, then apply a sane
+# default. The shell and the game session re-apply the account's volume.
+mkdir -p /var/lib/alsa
+if [ -s /var/lib/alsa/asound.state ]; then
+    alsactl restore >/dev/null 2>&1 || alsactl init >/dev/null 2>&1 || true
+else
+    alsactl init >/dev/null 2>&1 || true
+fi
+if [ -x /usr/bin/gtc-volume ]; then
+    /usr/bin/gtc-volume 70 >/dev/null 2>&1 || true
+fi
+
+# Network: every link up, then DHCP in the background.
+for f in /sys/class/net/*; do
+    n=$(basename "$f")
+    [ "$n" = lo ] && continue
+    ip link set "$n" up 2>/dev/null
+done
+dhcpcd -q -b 2>/dev/null || true
+
+# D-Bus and Bluetooth, for wireless controllers.
+dbus-daemon --system --fork >/dev/null 2>&1 || true
+rfkill unblock bluetooth >/dev/null 2>&1 || true
+/usr/lib/bluetooth/bluetoothd --background >/dev/null 2>&1 || true
+
+# seatd gives the kiosk compositor its DRM and input devices.
+seatd -u root -g root -l error >/dev/null 2>&1 &
+sleep 0.2
+
+# The console UI. When it exits, the console is done.
+if [ -n "${GTC_INSTALLER:-}" ]; then
+    /usr/bin/horizonos-shell --installer
+else
+    /usr/bin/horizonos-shell
+fi
+sync
+poweroff -f

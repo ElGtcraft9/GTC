@@ -1,6 +1,8 @@
 # Build output, binaries and third-party game assets stay local.
 build/
-bin/
+/bin/
+/tools/bc/usr/bin/
+/tools/pkgs/*/usr/bin/
 client.jar
 server.jar
 resources-26.4.1/

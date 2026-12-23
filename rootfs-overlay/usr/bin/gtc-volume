@@ -1,0 +1,40 @@
+#!/bin/bash
+# GTC: apply the console's master volume to every ALSA playback control it
+# finds. Works on HDA, AC'97 and USB cards without assuming the control names.
+set -u
+VOL=${1:-70}
+case "$VOL" in ''|*[!0-9]*) VOL=70 ;; esac
+[ "$VOL" -gt 100 ] && VOL=100
+
+mkdir -p /var/lib/alsa
+applied=0
+
+for carddir in /proc/asound/card[0-9]*; do
+    [ -d "$carddir" ] || continue
+    card=${carddir##*card}
+    amixer -c "$card" scontrols >/dev/null 2>&1 || continue
+    names=$(amixer -c "$card" scontrols 2>/dev/null |
+        sed -n "s/^Simple mixer control '\(.*\)',[0-9][0-9]*$/\1/p")
+    [ -n "$names" ] || names=$'Master\nPCM\nSpeaker\nHeadphone\nHeadphones\nFront'
+    while IFS= read -r name; do
+        [ -n "$name" ] || continue
+        info=$(amixer -c "$card" sget "$name" 2>/dev/null) || continue
+        case "$info" in
+            *cvolume*|*cswitch*)
+                case "$info" in
+                    *pvolume*|*pswitch*) ;;
+                    *) continue ;;
+                esac
+                ;;
+        esac
+        if amixer -q -c "$card" sset "$name" "${VOL}%" unmute >/dev/null 2>&1; then
+            applied=1
+        elif amixer -q -c "$card" sset "$name" unmute >/dev/null 2>&1; then
+            applied=1
+        fi
+    done <<<"$names"
+done
+
+if [ "$applied" = 1 ]; then
+    alsactl store >/dev/null 2>&1 || true
+fi

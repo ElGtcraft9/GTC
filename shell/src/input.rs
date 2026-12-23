@@ -115,7 +115,7 @@ pub struct Inputs {
 /// EVIOCGABS(abs): _IOR('E', 0x40 + abs, struct input_absinfo) (24 bytes).
 const EVIOCGABS: libc::c_ulong = 0x8018_4540;
 /// EVIOCGNAME(256): _IOC(_IOC_READ, 'E', 0x06, 256).
-const EVIOCGNAME: libc::c_ulong = 0x8100_6506;
+const EVIOCGNAME: libc::c_ulong = 0x8100_4506;
 
 fn eviocgbit(ev: libc::c_ulong, len: usize) -> libc::c_ulong {
     (2 << 30) | ((len as libc::c_ulong) << 16) | ((b'E' as libc::c_ulong) << 8) | (0x20 + ev)
@@ -191,19 +191,29 @@ impl Inputs {
             let has_abs_y = bit(&abs_bits, ABS_Y);
             let has_hat = bit(&abs_bits, ABS_HAT0X) || bit(&abs_bits, ABS_HAT0Y);
             let has_rel = bit(&rel_bits, REL_X) || bit(&rel_bits, REL_Y);
-            let has_mouse_btn = bit(&key_bits, BTN_LEFT);
+            let has_mouse_btn = bit(&key_bits, BTN_LEFT) || bit(&key_bits, BTN_RIGHT);
             let has_pad_btn = bit(&key_bits, BTN_SOUTH)
-                || bit(&key_bits, BTN_DPAD_UP)
+                || bit(&key_bits, BTN_EAST)
+                || bit(&key_bits, BTN_NORTH)
+                || bit(&key_bits, BTN_WEST)
                 || bit(&key_bits, BTN_TL)
-                || bit(&key_bits, BTN_START);
-            let kind = if has_mouse_btn && has_abs_x && has_abs_y {
-                Kind::PointerAbs
-            } else if has_mouse_btn && has_rel {
-                Kind::PointerRel
-            } else if has_pad_btn || has_hat || (has_abs_x && has_abs_y && !has_rel) {
+                || bit(&key_bits, BTN_TR)
+                || bit(&key_bits, BTN_SELECT)
+                || bit(&key_bits, BTN_START)
+                || bit(&key_bits, BTN_DPAD_UP)
+                || bit(&key_bits, BTN_DPAD_DOWN)
+                || bit(&key_bits, BTN_DPAD_LEFT)
+                || bit(&key_bits, BTN_DPAD_RIGHT);
+            // Some pads (and controllers with a touchpad) also expose mouse
+            // buttons or absolute axes, so gamepad capabilities win first.
+            let kind = if has_pad_btn || has_hat {
                 Kind::Pad
+            } else if has_mouse_btn && has_abs_x && has_abs_y {
+                Kind::PointerAbs
             } else if has_rel {
                 Kind::PointerRel
+            } else if has_abs_x && has_abs_y {
+                Kind::PointerAbs
             } else {
                 Kind::Keyboard
             };
@@ -241,9 +251,21 @@ impl Inputs {
             .map(|d| d.name.clone())
     }
 
+    /// Whether a keyboard is connected right now.
+    pub fn has_keyboard(&self) -> bool {
+        self.devices.iter().any(|d| d.kind == Kind::Keyboard)
+    }
+
+    /// Whether a mouse, touchpad or tablet is connected right now.
+    pub fn has_mouse(&self) -> bool {
+        self.devices
+            .iter()
+            .any(|d| matches!(d.kind, Kind::PointerRel | Kind::PointerAbs))
+    }
+
     /// Waits up to `timeout_ms` for input and drains everything ready.
     pub fn poll(&mut self, timeout_ms: i32) -> Vec<Raw> {
-        if self.devices.len() < 16 && Instant::now() >= self.next_scan {
+        if self.devices.len() < 64 && Instant::now() >= self.next_scan {
             self.scan();
         }
         let mut out = Vec::new();
@@ -264,7 +286,12 @@ impl Inputs {
         if rc <= 0 {
             return out;
         }
+        let mut dead = Vec::new();
         for (i, pfd) in fds.iter().enumerate() {
+            if pfd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
+                dead.push(i);
+                continue;
+            }
             if pfd.revents & libc::POLLIN == 0 {
                 continue;
             }
@@ -325,6 +352,11 @@ impl Inputs {
                     _ => {}
                 }
             }
+        }
+        // Unplugged devices report POLLERR/HUP/NVAL; forget them so the next
+        // scan can pick them up again when they return.
+        for i in dead.into_iter().rev() {
+            self.devices.remove(i);
         }
         out
     }

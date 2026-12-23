@@ -356,7 +356,7 @@ fn settings_row_rect(app: &App, idx: usize) -> Option<DRect> {
     match (app.settings_tab, idx) {
         (0, 0) => Some(account_button()),
         (2, 0) => Some(DRect::new(PX - 16.0, 412.0, 732.0, 54.0)),
-        (3, 0 | 1) => Some(control_row(idx)),
+        (3, 0..=3) => Some(control_row(idx)),
         _ => None,
     }
 }
@@ -486,47 +486,55 @@ fn settings(app: &App, r: &mut Renderer) {
             );
         }
         3 => {
-            let f0 = row_focus == Some(0);
-            let r0 = control_row(0);
-            if f0 {
-                r.round_rect(r0, RADIUS, rgba(0xFFFFFF, 16));
-                r.round_stroke(r0, RADIUS, 2.0, FOCUS);
+            let statuses = [
+                ("Modo de control", app.control_mode_label().to_owned()),
+                ("Teclado y ratón", app.keyboard_mouse_label().to_owned()),
+                (
+                    "Mando conectado",
+                    app.pad
+                        .clone()
+                        .unwrap_or_else(|| "Ninguno (teclado y ratón)".to_owned()),
+                ),
+            ];
+            for (i, (label, value)) in statuses.iter().enumerate() {
+                let f = row_focus == Some(i);
+                let rr = control_row(i);
+                if f {
+                    r.round_rect(rr, RADIUS, rgba(0xFFFFFF, 16));
+                    r.round_stroke(rr, RADIUS, 2.0, FOCUS);
+                }
+                r.text(label, rr.x + 24.0, rr.y + 44.0, 22.0, Face::Medium, TEXT);
+                r.text_right(value, rr.x + rr.w - 24.0, rr.y + 44.0, 18.0, Face::Medium, TEXT_2);
+                r.rect(DRect::new(rr.x, rr.y + 76.0, rr.w, 1.0), rgba(0xFFFFFF, 22));
             }
-            r.text("Vibración", r0.x + 24.0, r0.y + 44.0, 22.0, Face::Medium, TEXT);
+
+            let f = row_focus == Some(3);
+            let rv = control_row(3);
+            if f {
+                r.round_rect(rv, RADIUS, rgba(0xFFFFFF, 16));
+                r.round_stroke(rv, RADIUS, 2.0, FOCUS);
+            }
+            r.text("Vibración", rv.x + 24.0, rv.y + 44.0, 22.0, Face::Medium, TEXT);
             r.text_right(
                 if app.settings.vibration { "Activada" } else { "Desactivada" },
-                r0.x + r0.w - 104.0,
-                r0.y + 44.0,
+                rv.x + rv.w - 104.0,
+                rv.y + 44.0,
                 18.0,
                 Face::Medium,
                 TEXT_2,
             );
-            art::toggle(r, r0.x + r0.w - 84.0, r0.y + 36.0, app.settings.vibration);
-            r.rect(DRect::new(r0.x, r0.y + 76.0, r0.w, 1.0), rgba(0xFFFFFF, 22));
-
-            let f1 = row_focus == Some(1);
-            let r1 = control_row(1);
-            if f1 {
-                r.round_rect(r1, RADIUS, rgba(0xFFFFFF, 16));
-                r.round_stroke(r1, RADIUS, 2.0, FOCUS);
-            }
-            r.text("Mando conectado", r1.x + 24.0, r1.y + 44.0, 22.0, Face::Medium, TEXT);
-            let pad = app
-                .pad
-                .clone()
-                .unwrap_or_else(|| "Ninguno (teclado y ratón)".to_owned());
-            r.text_right(&pad, r1.x + r1.w - 24.0, r1.y + 44.0, 18.0, Face::Medium, TEXT_2);
-            r.rect(DRect::new(r1.x, r1.y + 76.0, r1.w, 1.0), rgba(0xFFFFFF, 22));
+            art::toggle(r, rv.x + rv.w - 84.0, rv.y + 36.0, app.settings.vibration);
+            r.rect(DRect::new(rv.x, rv.y + 76.0, rv.w, 1.0), rgba(0xFFFFFF, 22));
 
             r.paragraph(
-                "Mando: cruceta o stick izquierdo para moverte, A o Start para aceptar, B o Select para volver, Y información, X favorito y LB/RB para cambiar de pestaña. Teclado: flechas, Enter, Esc, I, F y Q/E. Ratón: apuntar y hacer clic.",
+                "Modo automático: PC por defecto y Consola en cuanto se conecta un mando. Mando: cruceta o stick izquierdo para moverte, A o Start para aceptar, B o Select para volver, Y información, X favorito y LB/RB para cambiar de pestaña. Teclado: flechas, Enter, Esc, I, F y Q/E. Ratón: apuntar y hacer clic.",
                 PX,
-                520.0,
+                632.0,
                 1180.0,
                 18.0,
                 Face::Regular,
                 TEXT_2,
-                29.0,
+                28.0,
             );
         }
         4 => {
@@ -1107,6 +1115,7 @@ pub fn hit(app: &mut App, x: f32, y: f32) -> bool {
                         let t = ((x - bar.x) / bar.w).clamp(0.0, 1.0);
                         app.settings.volume = (t * 100.0).round() as u8;
                         let _ = app.settings.save();
+                        crate::settings::apply_volume(app.settings.volume);
                         return false;
                     }
                     return true;

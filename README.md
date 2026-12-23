@@ -76,6 +76,11 @@ Los mismos del launcher de referencia (`Roblox-rust-Launcher-main`, `mando.rs`,
 | Pestaña anterior / siguiente | LB / RB | Q / E |
 | Apuntar / pulsar | — | Ratón (relativo o tableta absoluta) |
 
+El **modo PC** es el predeterminado; al conectar un mando la consola pasa
+automáticamente a **modo Consola** (avisos y navegación con mando) y vuelve a
+PC al desconectarlo. Ajustes › Control muestra el modo activo y si el teclado
+y el ratón están detectados.
+
 El stick izquierdo emite un paso por cruce (entra con |v| > 0,6 y no repite
 hasta bajar de 0,3). En el teclado en pantalla: A escribe, B borra y cancela si
 está vacío, Y escribe espacio, X alterna Mayús; el teclado físico escribe
@@ -100,6 +105,8 @@ de la cuenta debe tener 1–16 letras, dígitos o `_`.
 - **Rootfs** (`rootfs-overlay/`): Arch Linux mínimo sin escritorio. `/sbin/init`
   monta lo básico, levanta udev, red (DHCP), D-Bus, Bluetooth y seatd, y
   arranca el shell (o el instalador si `GTC_INSTALLER=1`). Al salir, apaga.
+  El volumen guardado en Ajustes se aplica a todas las tarjetas ALSA con
+  `/usr/bin/gtc-volume`, y el kernel incluye los códecs HDA, AC'97 y USB audio.
 - **Shell GTC** (`shell/`, Rust): dibuja directamente en `/dev/fb0` con
   tiny-skia y fuentes Barlow incrustadas; lee mando, teclado y ratón por
   `evdev`; reproduce el tráiler con `ffmpeg` en un hilo (solo se guarda el

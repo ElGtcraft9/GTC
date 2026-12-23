@@ -205,6 +205,19 @@ fn dump_shots(dir: &str, size: (u32, u32)) {
     }
 }
 
+/// Copies the live evdev device status into the app. Returns true when it
+/// changed and the screen needs to be redrawn.
+fn sync_input_status(app: &mut App, inputs: Option<&Inputs>) -> bool {
+    let pad = inputs.and_then(Inputs::pad_name);
+    let keyboard = inputs.is_some_and(Inputs::has_keyboard);
+    let mouse = inputs.is_some_and(Inputs::has_mouse);
+    let changed = pad != app.pad || keyboard != app.has_keyboard || mouse != app.has_mouse;
+    app.pad = pad;
+    app.has_keyboard = keyboard;
+    app.has_mouse = mouse;
+    changed
+}
+
 fn trailer_path() -> String {
     std::env::var("GTC_TRAILER").unwrap_or_else(|_| TRAILER.to_owned())
 }
@@ -227,6 +240,7 @@ fn run_live(settings: Settings, installer_mode: bool) {
             std::process::exit(1);
         }
     };
+    settings::apply_volume(settings.volume);
     let mut app = App::new(settings);
     app.screen_size = (fb.w, fb.h);
     app.screen = Screen::Splash;
@@ -242,13 +256,12 @@ fn run_live(settings: Settings, installer_mode: bool) {
     let mut last_seq = 0u64;
     let mut r = Renderer::new(fb.w, fb.h);
     let mut inputs = Some(Inputs::new());
-    app.pad = inputs.as_ref().and_then(Inputs::pad_name);
+    sync_input_status(&mut app, inputs.as_ref());
     app.dirty = true;
     loop {
-        // Keep the gamepad name fresh (a pad may be plugged in later).
-        let pad_now = inputs.as_ref().and_then(Inputs::pad_name);
-        if pad_now != app.pad {
-            app.pad = pad_now;
+        // Keep the control mode and device status fresh: plugging a gamepad
+        // switches to Console mode at once, unplugging returns to PC mode.
+        if sync_input_status(&mut app, inputs.as_ref()) {
             app.dirty = true;
         }
         // A new video frame redraws the hero screen. On other screens the
@@ -304,6 +317,8 @@ fn run_live(settings: Settings, installer_mode: bool) {
                 }
             }
             inputs = Some(Inputs::new());
+            sync_input_status(&mut app, inputs.as_ref());
+            app.dirty = true;
             fb = match fb::Fb::open() {
                 Some(fb) => fb,
                 None => std::process::exit(0),

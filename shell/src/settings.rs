@@ -24,6 +24,17 @@ impl Default for Settings {
     }
 }
 
+/// Applies the shell's saved volume to ALSA, for the system and the game.
+pub fn apply_volume(volume: u8) {
+    let helper = std::path::Path::new("/usr/bin/gtc-volume");
+    if !helper.exists() {
+        return;
+    }
+    let _ = std::process::Command::new(helper)
+        .arg(volume.min(100).to_string())
+        .status();
+}
+
 impl Settings {
     /// Where the shell keeps its settings: `GTC_DATA_DIR`, else
     /// `/var/lib/gtc` on the console, else the user's config folder when

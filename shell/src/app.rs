@@ -253,6 +253,9 @@ pub struct App {
     pub clock: String,
     pub date: String,
     pub pad: Option<String>,
+    /// Whether evdev currently has a keyboard and a mouse/tablet.
+    pub has_keyboard: bool,
+    pub has_mouse: bool,
     pub toast: Option<Toast>,
     pub quit: bool,
     pub restart: bool,
@@ -287,6 +290,8 @@ impl App {
             clock,
             date,
             pad: None,
+            has_keyboard: true,
+            has_mouse: true,
             toast: None,
             quit: false,
             restart: false,
@@ -302,14 +307,38 @@ impl App {
         }
     }
 
+    /// Mode is automatic: PC by default, Console as soon as a pad is connected.
+    pub fn console_mode(&self) -> bool {
+        self.pad.is_some()
+    }
+
+    pub fn control_mode_label(&self) -> &'static str {
+        if self.console_mode() {
+            "Consola (automático)"
+        } else {
+            "PC (automático)"
+        }
+    }
+
+    pub fn keyboard_mouse_label(&self) -> &'static str {
+        match (self.has_keyboard, self.has_mouse) {
+            (true, true) => "Detectados",
+            (true, false) => "Teclado detectado; ratón no",
+            (false, true) => "Ratón detectado; teclado no",
+            (false, false) => "No detectados",
+        }
+    }
+
     /// The rows of the open settings section: (label, kind).
     pub fn settings_rows(&self) -> Vec<(&'static str, RowKind)> {
         match self.settings_tab {
             0 => vec![("Cambiar nombre de usuario", RowKind::Button)],
             2 => vec![("Volumen", RowKind::Volume)],
             3 => vec![
-                ("Vibración", RowKind::Vibration),
+                ("Modo de control", RowKind::Status),
+                ("Teclado y ratón", RowKind::Status),
                 ("Mando conectado", RowKind::Pad),
+                ("Vibración", RowKind::Vibration),
             ],
             _ => vec![],
         }
@@ -681,10 +710,12 @@ impl App {
                         Some(RowKind::Volume) if right => {
                             self.settings.volume = (self.settings.volume + 5).min(100);
                             let _ = self.settings.save();
+                            crate::settings::apply_volume(self.settings.volume);
                         }
                         Some(RowKind::Volume) => {
                             self.settings.volume = self.settings.volume.saturating_sub(5);
                             let _ = self.settings.save();
+                            crate::settings::apply_volume(self.settings.volume);
                         }
                         _ => {}
                     }
@@ -725,7 +756,7 @@ impl App {
                     0 => "Tu nombre de jugador se usa en servidores offline".to_owned(),
                     1 => "GTC se ajusta sola a cualquier resolución".to_owned(),
                     2 => "El volumen también se aplica al juego".to_owned(),
-                    3 => "Mando: cruceta o stick · A aceptar · B volver".to_owned(),
+                    3 => "Modo automático: PC sin mando; Consola al conectar un mando".to_owned(),
                     4 => "La red se configura sola por DHCP".to_owned(),
                     _ => "GTC 1.0 · consola para PC".to_owned(),
                 };
@@ -849,6 +880,7 @@ pub enum RowKind {
     Volume,
     Vibration,
     Pad,
+    Status,
 }
 
 /// The exact left-stick gesture filter of the reference: a step is emitted
