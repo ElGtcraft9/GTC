@@ -21,6 +21,9 @@ cat GTC-Installer-1.0-x86_64.iso.part-* > GTC-Installer-1.0-x86_64.iso
 sha256sum -c SHA256SUMS.txt
 ```
 
+Las copias locales de las ISO están en la carpeta `ISO/` del proyecto. No se
+versionan en Git porque superan el límite de 100 MB por archivo de GitHub.
+
 | Imagen | Uso |
 |---|---|
 | `GTC-Live-1.0-x86_64.iso` | Consola lista para usar. No toca el disco: arranca en RAM con un overlay escribible. |
