@@ -1,0 +1,213 @@
+diff --git a/ImageLib/jpeg2000/jas_stream.c b/ImageLib/jpeg2000/jas_stream.c
+--- a/ImageLib/jpeg2000/jas_stream.c
++++ b/ImageLib/jpeg2000/jas_stream.c
+@@ -411,12 +411,18 @@ jas_stream_t *jas_stream_tmpfile()
+ 	obj->pathname[0] = '\0';
+ 	stream->obj_ = obj;
+ 
++#ifdef __linux__
++	strcpy(obj->pathname, "/tmp/jas-XXXXXX");
++	obj->fd = mkstemp(obj->pathname);
++#else
+ 	/* Choose a file name. */
+ 	tmpnam(obj->pathname);
+ 
+ 	/* Open the underlying file. */
+-	if ((obj->fd = open(obj->pathname, O_CREAT | O_EXCL | O_RDWR | O_TRUNC | O_BINARY,
+-	  JAS_STREAM_PERMS)) < 0) {
++	obj->fd = open(obj->pathname, O_CREAT | O_EXCL | O_RDWR | O_TRUNC | O_BINARY,
++	  JAS_STREAM_PERMS);
++#endif
++	if (obj->fd < 0) {
+ 		jas_stream_destroy(stream);
+ 		return 0;
+ 	}
+diff --git a/LawnApp.cpp b/LawnApp.cpp
+--- a/LawnApp.cpp
++++ b/LawnApp.cpp
+@@ -1776,7 +1776,11 @@ void LawnApp::ButtonDepress(int theId) {
+ 
+     case Dialogs::DIALOG_QUIT:
+       KillDialog(Dialogs::DIALOG_QUIT);
++#ifdef __linux__
++      CloseRequestAsync();
++#else
+       SendMessage(mHWnd, WM_CLOSE, NULL, NULL);
++#endif
+       return;
+ 
+     case Dialogs::DIALOG_NAG:
+diff --git a/SexyAppFramework/BassLoader.cpp b/SexyAppFramework/BassLoader.cpp
+--- a/SexyAppFramework/BassLoader.cpp
++++ b/SexyAppFramework/BassLoader.cpp
+@@ -159,10 +159,6 @@ void Sexy::LoadBassDLL()
+ 	gBass = new BASS_INSTANCE(BASS_DLL_NAME);
+ 	if (gBass->mModule == NULL)
+ 	{
+-#ifndef _WIN32
+-		const char* err1 = dlerror();
+-		if (err1) fprintf(stderr, "dlopen(%s) failed: %s\n", BASS_DLL_NAME, err1);
+-#endif
+ 		delete gBass;
+ 		gBass = new BASS_INSTANCE("./libbass.so");
+ 	}
+diff --git a/SexyAppFramework/BassMusicInterface.cpp b/SexyAppFramework/BassMusicInterface.cpp
+--- a/SexyAppFramework/BassMusicInterface.cpp
++++ b/SexyAppFramework/BassMusicInterface.cpp
+@@ -60,6 +60,10 @@ BassMusicInterface::BassMusicInterface(HWND theHWnd)
+ 
+ 	{ FILE* fLog = fopen("framework_init_log.txt", "a"); if (fLog) { fprintf(fLog, "BassMusicInterface: calling BASS_Init with hWnd=%p\n", theHWnd); fclose(fLog); } }
+ 	success = gBass->BASS_Init(-1, 44100, 0, theHWnd, NULL);
++#ifdef __linux__
++	if (!success)
++		success = gBass->BASS_Init(0, 44100, 0, NULL, NULL);
++#endif
+ 	{ FILE* fLog = fopen("framework_init_log.txt", "a"); if (fLog) { fprintf(fLog, "BassMusicInterface: BASS_Init result=%d\n", success); fclose(fLog); } }
+ 	if (gBass->mVersion2)
+ 	{
+diff --git a/SexyAppFramework/Common.h b/SexyAppFramework/Common.h
+--- a/SexyAppFramework/Common.h
++++ b/SexyAppFramework/Common.h
+@@ -1044,7 +1044,9 @@ inline FILE* sexy_fopen(const char* filename, const char* mode) {
+     std::string resolved = sexy_resolve_path(filename);
+ #undef fopen
+     FILE* f = ::fopen(resolved.c_str(), mode);
+-    fprintf(stderr, "sexy_fopen: original='%s' resolved='%s' success=%d\n", filename, resolved.c_str(), f != NULL);
++    static const bool verbose = getenv("PVZ_VERBOSE") != nullptr;
++    if (verbose)
++        fprintf(stderr, "sexy_fopen: original='%s' resolved='%s' success=%d\n", filename, resolved.c_str(), f != NULL);
+ #define fopen sexy_fopen
+     return f;
+ }
+diff --git a/SexyAppFramework/ResourceManager.cpp b/SexyAppFramework/ResourceManager.cpp
+--- a/SexyAppFramework/ResourceManager.cpp
++++ b/SexyAppFramework/ResourceManager.cpp
+@@ -728,7 +728,6 @@
+ ///////////////////////////////////////////////////////////////////////////////
+ bool ResourceManager::DoLoadImage(ImageRes *theRes)
+ {
+-	{ FILE* fLog = fopen("init_log.txt", "a"); if (fLog) { fprintf(fLog, "DoLoadImage: %s\n", theRes->mId.c_str()); fclose(fLog); } }
+ 	bool lookForAlpha = theRes->mAlphaImage.empty() && theRes->mAlphaGridImage.empty() && theRes->mAutoFindAlpha;
+ 	
+ 	SEXY_PERF_BEGIN("ResourceManager:GetImage");
+diff --git a/SexyAppFramework/SDL2RendererWrapper.cpp b/SexyAppFramework/SDL2RendererWrapper.cpp
+--- a/SexyAppFramework/SDL2RendererWrapper.cpp
++++ b/SexyAppFramework/SDL2RendererWrapper.cpp
+@@ -6,6 +6,9 @@
+ #include "DDImage.h"
+ #include "DDInterface.h"
+ #include "SexyAppBase.h"
++#ifdef __linux__
++#include "../gtc-controller.h"
++#endif
+ #include <cmath>
+ #include <vector>
+ 
+@@ -133,7 +136,7 @@ bool SDL2RendererWrapper::Init(HWND hWnd, int width, int height, bool windowed)
+         mWindow, -1,
+         flags
+     );
+-    if (mRenderer == nullptr && (gSexyAppBase && gSexyAppBase->mHeadlessMode))
++    if (mRenderer == nullptr)
+     {
+         mRenderer = SDL_CreateRenderer(mWindow, -1, SDL_RENDERER_SOFTWARE);
+     }
+@@ -159,11 +162,18 @@ bool SDL2RendererWrapper::Init(HWND hWnd, int width, int height, bool windowed)
+     }
+     SDL_SetRenderDrawBlendMode(mRenderer, SDL_BLENDMODE_BLEND);
+     SDL_StartTextInput();
++#ifdef __linux__
++    if (gSexyAppBase && !gSexyAppBase->mHeadlessMode)
++        GtcPvz::Pad.Start();
++#endif
+     return true;
+ }
+ 
+ void SDL2RendererWrapper::Cleanup()
+ {
++#ifdef __linux__
++    GtcPvz::Pad.Stop();
++#endif
+     for (auto& pair : mTextureCache)
+     {
+         if (pair.second.mTexture)
+@@ -347,6 +357,9 @@ void SDL2RendererWrapper::Present()
+         FrameworkLog("SDL2RendererWrapper::Present: Call %d\n", sPresentCount);
+     }
+ 
++#ifdef __linux__
++    GtcPvz::Pad.Draw(mRenderer);
++#endif
+     SDL_RenderPresent(mRenderer);
+ }
+ 
+diff --git a/SexyAppFramework/SexyAppBase.cpp b/SexyAppFramework/SexyAppBase.cpp
+--- a/SexyAppFramework/SexyAppBase.cpp
++++ b/SexyAppFramework/SexyAppBase.cpp
+@@ -49,6 +49,9 @@
+ #include <shlobj.h>
+ #endif
+ #include <SDL2/SDL.h>
++#ifdef __linux__
++#include "../gtc-controller.h"
++#endif
+ 
+ #include "memmgr.h"
+ 
+@@ -169,6 +172,11 @@ static void HighPrecisionSleep(int theMilliseconds)
+ 
+ void FrameworkLog(const char* theFormat, ...)
+ {
++#ifdef __linux__
++	static const bool verbose = getenv("PVZ_VERBOSE") != nullptr;
++	if (!verbose)
++		return;
++#endif
+ 	va_list argList;
+ 	va_start(argList, theFormat);
+ 	vfprintf(stderr, theFormat, argList);
+@@ -2409,14 +2417,6 @@ void SexyAppBase::Redraw(Rect* theClipRect)
+ 		return;
+ 
+ 	static DWORD aRetryTick = 0;
+-	{
+-		FILE* fLog = fopen("init_log.txt", "a");
+-		if (fLog)
+-		{
+-			fprintf(fLog, "SexyAppBase::Redraw: this=%p, gSexyAppBase=%p, mDDInterface=%p\n", this, gSexyAppBase, mDDInterface);
+-			fclose(fLog);
+-		}
+-	}
+ 	if (mDDInterface == NULL)
+ 	{
+ 		return;
+@@ -5808,6 +5808,9 @@ bool SexyAppBase::UpdateAppStep(bool* updated)
+ 		SDL_Event event;
+ 		while (SDL_PollEvent(&event) && (!mShutdown))
+ 		{
++#ifdef __linux__
++			GtcPvz::Pad.Event(event);
++#endif
+ #ifdef _WIN32
+ 			if (event.type == SDL_QUIT)
+ 			{
+@@ -5894,6 +5897,10 @@ bool SexyAppBase::UpdateAppStep(bool* updated)
+ #endif
+ 		}
+ 
++#ifdef __linux__
++		if (!mShutdown && gLawnApp && !mHeadlessMode)
++			GtcPvz::Pad.Update(*gLawnApp);
++#endif
+ 		ProcessDemo();
+ 		if (!ProcessDeferredMessages(true))
+ 		{
+@@ -7237,7 +7244,7 @@
+ 
+ SharedImageRef SexyAppBase::GetSharedImage(const std::string& theFileName, const std::string& theVariant, bool* isNew)
+ {
+-	{ FILE* fLog = fopen("init_log.txt", "a"); if (fLog) { fprintf(fLog, "GetSharedImage: %s\n", theFileName.c_str()); fclose(fLog); } }
++	FrameworkLog("GetSharedImage: %s\n", theFileName.c_str());
+ 	std::string anUpperFileName = StringToUpper(theFileName);
+ 	std::string anUpperVariant = StringToUpper(theVariant);
+ 

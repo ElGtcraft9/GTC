@@ -10,9 +10,11 @@ BUILD=$ROOT/build
 KSRC=/run/media/gt/ADATA/linux-master
 KERNEL=$BUILD/kernel
 VERSION=${HORIZON_VERSION_DIR:-/run/media/gt/ADATA/horizon-launcher/versions/nightly-2026-12-06-11cd443}
-GAME_BIN=${HORIZON_GAME_BIN:-/run/media/gt/ADATA/horizon-build/target/fast/horizon-client}
+GAME_BIN=${HORIZON_GAME_BIN:-/run/media/gt/ADATA/horizon-build/target/release/horizon-client}
+GAME_FALLBACK_BIN=${HORIZON_GAME_FALLBACK_BIN:-/run/media/gt/ADATA/horizon-build/target/fast/horizon-client}
 SHELL_BIN=$ROOT/shell/target/release/horizonos-shell
 TRAILER=${GTC_TRAILER_SRC:-/run/media/gt/ADATA/assets/Official Minecraft Trailer.mp4}
+PVZ_TRAILER=${GTC_PVZ_TRAILER_SRC:-/run/media/gt/ADATA/Plants vs. Zombies Game Trailer.mp4}
 GAME_RESOURCES=${HORIZON_RESOURCES:-/run/media/gt/ADATA/mc-26.4.1/resources}
 OUT=/run/media/gt/ADATA
 LIVE_ISO=$OUT/GTC-Live-1.0-x86_64.iso
@@ -38,9 +40,15 @@ if [ ! -r "$TRAILER" ]; then
     echo "missing hero trailer: $TRAILER" >&2
     exit 1
 fi
+if [ ! -r "$PVZ_TRAILER" ]; then
+    echo "missing PvZ trailer: $PVZ_TRAILER" >&2
+    exit 1
+fi
+step "Plants vs. Zombies (Linux)"
+bash "$ROOT/tools/build-pvz.sh" "$BUILD/pvz-runtime"
 
 step "rootfs packages"
-SEEDS="bash,coreutils,util-linux,cage,mesa,vulkan-radeon,vulkan-swrast,vulkan-icd-loader,libinput,libdrm,wayland,libxkbcommon,fontconfig,freetype2,alsa-lib,alsa-utils,dhcpcd,iproute2,procps-ng,kmod,shadow,kbd,bluez,bluez-utils,pixman,dbus,e2fsprogs,findutils,grep,sed,gawk,systemd,ffmpeg,rsync,efibootmgr,dosfstools,libdisplay-info,seatd"
+SEEDS="bash,coreutils,util-linux,cage,mesa,vulkan-radeon,vulkan-swrast,vulkan-icd-loader,libinput,libdrm,wayland,libxkbcommon,adwaita-cursors,sdl2-compat,fontconfig,freetype2,alsa-lib,alsa-utils,dhcpcd,iproute2,procps-ng,kmod,shadow,kbd,bluez,bluez-utils,pixman,dbus,e2fsprogs,findutils,grep,sed,gawk,systemd,ffmpeg,rsync,efibootmgr,dosfstools,libdisplay-info,seatd"
 # Every library the game links against gets its owning package.
 LIBS=$(ldd "$GAME_BIN" 2>/dev/null | awk '{print $3}' | grep '^/' | sort -u)
 for lib in $LIBS; do
@@ -57,6 +65,7 @@ step "overlay"
 cp -a "$ROOT/rootfs-overlay/." "$BUILD/rootfs/"
 install -m 0755 "$SHELL_BIN" "$BUILD/rootfs/usr/bin/horizonos-shell"
 install -m 0755 "$ROOT/rootfs-overlay/usr/bin/gtc-install" "$BUILD/rootfs/usr/bin/gtc-install"
+install -m 0755 "$ROOT/rootfs-overlay/usr/bin/pvz-session" "$BUILD/rootfs/usr/bin/pvz-session"
 # A single-user appliance runs as root; setuid files owned by the build user
 # would drop back to that uid when exec'ed.
 find "$BUILD/rootfs" -type f -exec chmod a-s {} + 2>/dev/null || true
@@ -68,9 +77,14 @@ cp -a "$GAME_RESOURCES/." "$BUILD/rootfs/usr/share/horizon/.local/horizon-client
 cp -a "$VERSION/horizon-wasm-std.wasm" "$BUILD/rootfs/usr/share/horizon/" 2>/dev/null || true
 cp -a "$VERSION/mods" "$BUILD/rootfs/usr/share/horizon/mods" 2>/dev/null || true
 install -m 0755 "$GAME_BIN" "$BUILD/rootfs/usr/share/horizon/horizon-client"
+if [ -x "$GAME_FALLBACK_BIN" ]; then
+    install -m 0755 "$GAME_FALLBACK_BIN" "$BUILD/rootfs/usr/share/horizon/horizon-client.fallback"
+fi
 
 step "hero trailer"
 install -D -m 0644 "$TRAILER" "$BUILD/rootfs/usr/share/gtc/trailer.mp4"
+install -D -m 0644 "$PVZ_TRAILER" "$BUILD/rootfs/usr/share/gtc/pvz-trailer.mp4"
+cp -a "$BUILD/pvz-runtime" "$BUILD/rootfs/usr/share/gtc/pvz"
 
 step "rootfs fixes"
 ldconfig -r "$BUILD/rootfs" 2>/dev/null || true
@@ -79,11 +93,8 @@ mkdir -p "$BUILD/rootfs/var/lib/horizon/game" "$BUILD/rootfs/var/lib/gtc" \
 rm -rf "$BUILD/rootfs/var/lib/horizonos"
 echo "name:Gtc9355" > "$BUILD/rootfs/var/lib/horizon/game/horizon-player.txt"
 cat > "$BUILD/rootfs/var/lib/gtc/settings.conf" <<EOF
-# GTC account and display settings
 username=Gtc9355
 volume=70
-vibration=1
-ui_scale=1
 EOF
 # An empty fstab is fine on the live system; the installer writes the disk's.
 : > "$BUILD/rootfs/etc/fstab"

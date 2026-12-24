@@ -32,11 +32,9 @@ use std::time::Instant;
 use app::{App, Screen};
 use draw::Renderer;
 use input::Inputs;
+use session::Game;
 use settings::Settings;
 use video::Video;
-
-/// Where the hero trailer lives in an installed or live system.
-const TRAILER: &str = "/usr/share/gtc/trailer.mp4";
 
 fn main() {
     let args = Args::parse();
@@ -114,17 +112,16 @@ impl Args {
 }
 
 fn prepare(app: &mut App, screen: &str, focus: usize, tab: usize, installer: bool) {
-    app.home_focus = focus;
+    app.home_focus = focus.min(app::HOME_TILES.len() - 1);
     app.settings_tab = tab;
     // For the settings screen, --focus N (N > 0) focuses content row N - 1.
     app.in_content = screen == "settings" && focus > 0;
     app.settings_item = focus.saturating_sub(1);
     app.screen = match screen {
-        "splash" => Screen::Splash,
         "settings" => Screen::Settings,
         "keyboard" => Screen::Keyboard(app::Keyboard::new(app.settings.username.clone())),
         "energy" | "power" => Screen::Energy,
-        "launching" => Screen::Launching,
+        "launching" => Screen::Launching(app.home_game().unwrap_or(Game::PlantsVsZombies)),
         "installer" => {
             app.installer = Some(installer::Installer::new());
             Screen::Home
@@ -142,10 +139,10 @@ fn dump_shots(dir: &str, size: (u32, u32)) {
     std::env::set_var("GTC_DATA_DIR", "/tmp/gtc-shot-settings");
     let settings = Settings::default();
     let shots = [
-        ("splash", "splash", 0, 0),
-        ("home_minecraft", "home", 0, 0),
-        ("home_settings", "home", 1, 0),
-        ("home_energy", "home", 2, 0),
+        ("home_pvz", "home", 0, 0),
+        ("home_minecraft", "home", 1, 0),
+        ("home_settings", "home", 2, 0),
+        ("home_energy", "home", 3, 0),
         ("settings_account", "settings", 0, 0),
         ("settings_display", "settings", 0, 1),
         ("settings_sound", "settings", 0, 2),
@@ -169,30 +166,27 @@ fn dump_shots(dir: &str, size: (u32, u32)) {
             Err(e) => eprintln!("{path}: {e}"),
         }
     }
-    // Installer states, using the built-in demo model.
-    let inst_states: [(&str, installer::State, f32, &str, usize); 4] = [
-        ("installer_intro", installer::State::Intro, 0.0, "", 1),
+    let inst_states = [
+        ("installer_intro", installer::State::Intro, "", 1),
         (
             "installer_running",
             installer::State::Running,
-            0.62,
-            "Copiando el sistema…",
+            "Copiando el sistema",
             0,
         ),
-        ("installer_done", installer::State::Done, 1.0, "", 0),
+        ("installer_done", installer::State::Done, "", 0),
         (
             "installer_failed",
             installer::State::Failed(
                 "No se pudo formatear /dev/nvme0n1: el disco está en uso".into(),
             ),
-            0.0,
             "",
             0,
         ),
     ];
-    for (name, state, progress, step, focus) in inst_states {
+    for (name, state, step, focus) in inst_states {
         let mut app = App::new(settings.clone());
-        let mut inst = installer::Installer::demo(state, progress, step);
+        let mut inst = installer::Installer::demo(state, step);
         inst.focus = focus;
         app.installer = Some(inst);
         let mut r = Renderer::new(size.0, size.1);
@@ -218,69 +212,59 @@ fn sync_input_status(app: &mut App, inputs: Option<&Inputs>) -> bool {
     changed
 }
 
-fn trailer_path() -> String {
-    std::env::var("GTC_TRAILER").unwrap_or_else(|_| TRAILER.to_owned())
-}
-
-fn run_live(settings: Settings, installer_mode: bool) {
+fn open_fb() -> Option<fb::Fb> {
     // The framebuffer device may appear a moment after the shell starts
     // (GPU probe on some machines); wait for it instead of giving up.
-    let mut fb = None;
     for _ in 0..50 {
         if let Some(f) = fb::Fb::open() {
-            fb = Some(f);
-            break;
+            return Some(f);
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
-    let mut fb = match fb {
+    None
+}
+
+fn run_live(settings: Settings, installer_mode: bool) {
+    let mut fb = match open_fb() {
         Some(fb) => fb,
         None => {
-            eprintln!("GTC: no hay framebuffer (/dev/fb0); usa --screenshot");
+            eprintln!("GTC: framebuffer /dev/fb0 no disponible");
             std::process::exit(1);
         }
     };
     settings::apply_volume(settings.volume);
     let mut app = App::new(settings);
     app.screen_size = (fb.w, fb.h);
-    app.screen = Screen::Splash;
     if installer_mode {
         app.installer = Some(installer::Installer::new());
-        app.screen = Screen::Home;
     }
-    let mut video = if installer_mode {
-        None
-    } else {
-        Some(Video::start(&trailer_path(), fb.w, fb.h))
-    };
+    let mut trailer = None;
+    let mut video = None;
     let mut last_seq = 0u64;
     let mut r = Renderer::new(fb.w, fb.h);
     let mut inputs = Some(Inputs::new());
     sync_input_status(&mut app, inputs.as_ref());
     app.dirty = true;
     loop {
-        // Keep the control mode and device status fresh: plugging a gamepad
-        // switches to Console mode at once, unplugging returns to PC mode.
         if sync_input_status(&mut app, inputs.as_ref()) {
             app.dirty = true;
         }
-        // A new video frame redraws the hero screen. On other screens the
-        // frame is not visible, so it is simply dropped.
-        if matches!(app.screen, Screen::Home | Screen::Splash) && app.installer.is_none() {
-            if let Some(v) = video.as_ref() {
-                if let Some(f) = v.latest() {
-                    if f.seq != last_seq {
-                        last_seq = f.seq;
-                        app.dirty = true;
-                    }
-                }
+        let wanted = (matches!(app.screen, Screen::Home) && !installer_mode)
+            .then(|| app.home_game().unwrap_or(Game::PlantsVsZombies));
+        if wanted != trailer {
+            video.take();
+            video = wanted.map(|game| Video::start(&game.trailer(), fb.w, fb.h));
+            trailer = wanted;
+            last_seq = 0;
+        }
+        let frame = video.as_mut().and_then(Video::latest);
+        if let Some(f) = &frame {
+            if f.seq != last_seq {
+                last_seq = f.seq;
+                app.dirty = true;
             }
         }
         if app.dirty {
-            let frame = video
-                .as_ref()
-                .and_then(|v| v.latest())
-                .filter(|_| app.installer.is_none());
             screens::draw(&app, &mut r, frame.as_deref());
             fb.present(r.pm.data(), r.w, r.h);
             app.dirty = false;
@@ -299,37 +283,40 @@ fn run_live(settings: Settings, installer_mode: bool) {
             }
         }
         app.tick(now);
-        if app.launch {
-            app.launch = false;
+        if let Screen::Launching(game) = app.screen {
             // Show the launch screen before the session takes the display.
             screens::draw(&app, &mut r, None);
             fb.present(r.pm.data(), r.w, r.h);
             app.dirty = false;
             // The game session takes the screen: stop decoding, release fb.
             video.take();
+            trailer = None;
             inputs.take();
             drop(fb);
-            if let Some(name) = session::run(&app.settings.username) {
-                // The game may have changed the local account's name.
-                if name != app.settings.username {
+            match session::run(game, &app.settings.username, app.console_mode()) {
+                Ok(Some(name)) if name != app.settings.username => {
+                    // The game may have changed the local account's name.
                     app.settings.username = name;
                     let _ = app.settings.save();
                 }
+                Err(error) => {
+                    eprintln!("GTC: {error}");
+                    app.error_toast(error);
+                }
+                Ok(_) => {}
             }
             inputs = Some(Inputs::new());
             sync_input_status(&mut app, inputs.as_ref());
-            app.dirty = true;
-            fb = match fb::Fb::open() {
+            fb = match open_fb() {
                 Some(fb) => fb,
-                None => std::process::exit(0),
+                None => {
+                    eprintln!("GTC: no se recuperó /dev/fb0 después de {}", game.title());
+                    std::process::exit(1);
+                }
             };
+            app.screen_size = (fb.w, fb.h);
             if fb.w != r.w || fb.h != r.h {
                 r = Renderer::new(fb.w, fb.h);
-                video = Some(Video::start(&trailer_path(), fb.w, fb.h));
-                last_seq = 0;
-            } else {
-                video = Some(Video::start(&trailer_path(), fb.w, fb.h));
-                last_seq = 0;
             }
             app.screen = Screen::Home;
             app.dirty = true;

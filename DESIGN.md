@@ -1,7 +1,7 @@
 # GTC · Sistema de diseño
 
 **La idea:** *la consola se abre con una película*. GTC no tiene escritorio: al
-encender, el tráiler de Minecraft ocupa toda la pantalla y la interfaz se apoya
+encender, el tráiler de Plants vs. Zombies ocupa toda la pantalla y la interfaz se apoya
 encima con velos, texto y superficies neutras. El vídeo pone el color; la
 interfaz solo usa oscuro tintado, blanco y cristal. Nada más compite con el
 juego.
@@ -12,8 +12,8 @@ de tarjetas con foco blanco, botón primario blanco, barra de pistas abajo.
 
 ## Principios
 
-1. **El juego primero.** La consola se enciende en Inicio, con Minecraft
-   enfocado: Enter/A y el juego arranca. Todo lo demás está a una pestaña.
+1. **El juego primero.** La consola se enciende en Inicio, con Plants vs.
+   Zombies enfocado. Minecraft se elige en el mismo selector.
 2. **Mando, teclado y ratón son ciudadanos de primera.** El foco siempre se ve
    y nunca depende del ratón. Los controles son los mismos del launcher de
    referencia.
@@ -34,15 +34,12 @@ foco es blanco puro; el arte aporta el color.
 |---|---|---|
 | `BG` | `#0B0D12` | Fondo tintado |
 | `SURFACE` / `SURFACE_HI` | `#12151C` / `#1A1F29` | Paneles, tarjetas, tarjeta enfocada |
-| `STROKE` / `STROKE_HI` | blanco 12 % / 27 % | Filetes sobre vidrio |
 | `TEXT` | `#F4F6F8` | Texto principal |
 | `TEXT_2` | `#F4F6F8` al 66 % | Texto secundario |
-| `TEXT_3` | `#F4F6F8` al 44 % | Texto terciario |
 | `FOCUS` | `#FFFFFF` | Foco, botón primario, barra activa |
 | `CRYSTAL` / `CRYSTAL_HI` | blanco 14 % / 25 % | Teclas, chips, botón secundario |
 | `INK` | `#0A0C10` | Texto sobre blanco |
-| `ERROR` / `OK` | `#FF8A80` / `#8FE3B0` | Estados |
-| `BRAND` | `#2F6BFF` | Solo el logotipo; nunca como acento de UI |
+| `ERROR` | `#FF8A80` | Errores y avisos de borrado |
 
 ## Tipografía
 
@@ -54,7 +51,6 @@ shell (licencia OFL en `shell/assets/fonts/OFL-Barlow.txt`).
 |---|---|---|
 | Título del héroe | 92 | Condensed Bold |
 | Título de pantalla | 60 | Condensed Bold |
-| Sección / estante | 25 | Condensed SemiBold |
 | Pestaña superior | 20 | SemiBold (activa) / Medium |
 | Cuerpo / botón | 17–21 | Regular / SemiBold |
 | Etiqueta / pista | 12.5–14.5 | Medium / SemiBold |
@@ -76,27 +72,24 @@ del logotipo original.
 
 ## Pantallas
 
-- **Splash:** marca GTC sobre negro con un resplandor azul tenue y una barra que
-  se llena en 2,2 s. Cualquier tecla o botón la salta.
-- **Inicio:** el tráiler a sangre (mudo, en bucle, con póster como respaldo si
-  `ffmpeg` o el archivo no están). Velos: uno vertical que hunde la parte baja
+- **Inicio:** el tráiler del juego enfocado a sangre (mudo, en bucle); si no
+  hay fotograma, se muestra el fondo fijo. Velos: uno vertical que hunde la parte baja
   en el oscuro y otro horizontal a la izquierda para que el título se lea sobre
   escenas claras. Barra superior con logotipo, pestañas Inicio/Ajustes/Energía,
-  fecha, reloj y cuenta. Título grande de la tarjeta enfocada, subtítulo, botón
-  primario blanco con triángulo de play y estante con Minecraft, Ajustes y
+  fecha, reloj y cuenta. Título de la tarjeta enfocada, botón primario blanco
+  (con triángulo en los juegos) y selector con Plants vs. Zombies, Minecraft, Ajustes y
   Energía. La tarjeta enfocada crece de 1,00 a 1,08 en 160 ms con borde blanco
   de 2,5 px; la anterior se encoge a la vez.
 - **Ajustes:** título, rail izquierdo con las seis secciones (Cuenta, Pantalla,
   Sonido, Control, Red, Acerca de) y panel a la derecha. El rail marca la
   sección con una barra blanca; al entrar, el foco pasa a las filas del panel.
-  - Cuenta: avatar con la marca, nombre, chip «Cuenta local», explicación, botón
-    «Cambiar nombre» y ficha con UUID offline, ruta de guardado e inicio de
-    sesión.
+  - Cuenta: nombre local, botón «Cambiar nombre», UUID offline y archivo de
+    ajustes.
   - Pantalla: resolución real detectada, escala y relación de aspecto.
-  - Sonido: volumen grande y barra ajustable.
-  - Control: interruptor de vibración, mando detectado y recordatorio de mandos.
+  - Sonido: volumen configurado y barra ajustable.
+  - Control: modo activo y dispositivos detectados.
   - Red: interfaces de `/sys/class/net` con estado y MAC.
-  - Acerca de: logotipo, versión, kernel, juego y cuenta.
+  - Acerca de: versión del sistema, kernel activo y juego incluido.
 - **Teclado en pantalla:** panel centrado sobre Ajustes atenuado. Filas
   `1234567890`, `qwertyuiop`, `asdfghjklñ`, `zxcvbnm.,-` y fila de teclas
   anchas Mayús / Espacio / Borrar / Aceptar. La tecla enfocada es blanca con
@@ -104,13 +97,13 @@ del logotipo original.
   nombre no cabe.
 - **Energía:** tres tarjetas grandes (Suspender, Reiniciar, Apagar) con icono
   vectorial; la enfocada crece ligeramente y lleva borde blanco.
-- **Iniciando Minecraft:** la marca con un arco giratorio, título y barra de
-  pulso; se muestra antes de ceder la pantalla al compositor del juego.
+- **Iniciando juego:** aviso estático antes de ceder la pantalla al
+  compositor del juego.
 - **Instalador** (`--installer`): misma marca y tipografía. Pantalla única con
-  el disco de destino ya detectado (se puede cambiar con ◀▶), aviso en rojo de
-  borrado y dos botones: **Instalar ahora** (primario, enfocado por defecto) y
-  Apagar. Durante la instalación: anillo de progreso, porcentaje y paso actual.
-  Al terminar: «GTC está instalado» con Reiniciar / Apagar. En error: mensaje,
+  el disco de destino ya detectado (se puede cambiar con izquierda y derecha),
+  aviso de borrado y dos botones: **Instalar** y Apagar. Durante la instalación
+  se muestra el paso actual. Al terminar: «GTC instalado» con Reiniciar /
+  Apagar. En error: mensaje,
   Reintentar / Apagar.
 - **Toasts:** aviso flotante abajo a la derecha en la barra superior, con
   aparición y desaparición suaves (4 s).
@@ -127,7 +120,7 @@ del logotipo original.
   con texto blanco y su acción al lado en `TEXT_2`. Cambia entre mando y teclado
   según haya un mando conectado.
 - **Iconos:** vectoriales, de un solo color, dibujados con la misma pluma
-  (play, engranaje, energía, luna, reinicio, chevron, wifi, interruptor).
+  (play, engranaje, energía, luna, reinicio y flechas).
 
 ## Controles
 
@@ -140,7 +133,7 @@ entrada de `app/mod.rs`):
 | Aceptar | A (Sur) o Start | Enter, Intro numérico |
 | Volver | B (East) o Select | Esc (clic derecho) |
 | Información | Y (North) | I |
-| Favorito / Mayús | X (West) | F |
+| Mayús (teclado en pantalla) | X (West) | F |
 | Pestaña anterior / siguiente | LB / RB | Q / E |
 | Apuntar / pulsar | — | Ratón (relativo o tableta absoluta) |
 
@@ -153,7 +146,6 @@ debe tener 1–16 letras, dígitos o `_`.
 
 ## Movimiento
 
-Solo hay movimiento cuando algo cambia: el foco de las tarjetas (160 ms,
-curva de salida cúbica), el arco del splash y del instalador, la barra de
-pulso de «Iniciando», el cursor del campo de texto y el fundido de los avisos.
+El foco de las tarjetas cambia en 160 ms con una curva de salida cúbica.
+El cursor del campo de texto parpadea y los avisos aparecen y se desvanecen.
 El vídeo del héroe corre a su ritmo (24 fps) sin bloquear la interfaz.

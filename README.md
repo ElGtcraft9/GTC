@@ -1,8 +1,8 @@
 # GTC 1.0
 
 Una consola para PC: arranca directo a una interfaz de consola (sin escritorio),
-se maneja con mando, teclado y ratón, reproduce el tráiler de Minecraft a
-pantalla completa y lanza Minecraft (Horizon) como su juego. Todo es local: la
+se maneja con mando, teclado y ratón. Abre en Plants vs. Zombies con su tráiler
+y permite elegir Minecraft (Horizon) desde Inicio. Todo es local: la
 cuenta **Gtc9355** se puede cambiar en Ajustes y no hay cuenta de Microsoft ni
 launcher.
 
@@ -73,7 +73,7 @@ Los mismos del launcher de referencia (`Roblox-rust-Launcher-main`, `mando.rs`,
 | Aceptar | A (Sur) o Start | Enter, Intro numérico |
 | Volver | B (East) o Select | Esc (clic derecho) |
 | Información | Y (North) | I |
-| Favorito / Mayús | X (West) | F |
+| Mayús (teclado en pantalla) | X (West) | F |
 | Pestaña anterior / siguiente | LB / RB | Q / E |
 | Apuntar / pulsar | — | Ratón (relativo o tableta absoluta) |
 
@@ -81,6 +81,12 @@ El **modo PC** es el predeterminado; al conectar un mando la consola pasa
 automáticamente a **modo Consola** (avisos y navegación con mando) y vuelve a
 PC al desconectarlo. Ajustes › Control muestra el modo activo y si el teclado
 y el ratón están detectados.
+
+**Plants vs. Zombies:** en el port nativo para Linux, el stick izquierdo y la
+cruceta mueven el cursor; LB/RB recorren los paquetes disponibles; LT o RT
+recoge los soles que estén en pantalla. A equivale al clic principal, X toma
+o suelta la pala, B cancela o vuelve, e Y abre el menú. El mando se detecta en
+caliente; sin mando siguen disponibles el teclado y el ratón.
 
 El stick izquierdo emite un paso por cruce (entra con |v| > 0,6 y no repite
 hasta bajar de 0,3). En el teclado en pantalla: A escribe, B borra y cancela si
@@ -112,21 +118,29 @@ de la cuenta debe tener 1–16 letras, dígitos o `_`.
   tiny-skia y fuentes Barlow incrustadas; lee mando, teclado y ratón por
   `evdev`; reproduce el tráiler con `ffmpeg` en un hilo (solo se guarda el
   último fotograma) y lo compone con la interfaz en el mismo búfer. Pantallas:
-  splash, Inicio (vídeo a sangre + estante), Ajustes (Cuenta, Pantalla, Sonido,
-  Control, Red, Acerca de), teclado en pantalla, Energía, «Iniciando Minecraft»
+  Inicio (vídeo + selector), Ajustes (Cuenta, Pantalla, Sonido,
+   Control, Red, Acerca de), teclado en pantalla, Energía, aviso de inicio del juego
   e instalador (Intro / Instalando / Listo / Error). El diseño está en
   `DESIGN.md`.
 - **Sesión de juego** (`rootfs-overlay/usr/bin/horizon-session`): para el shell
   (suelta `/dev/fb0` y el vídeo), arranca `seatd` + `cage` como compositor
   kiosko y ejecuta Horizon a pantalla completa con
-  `LIBSEAT_BACKEND=seatd`, `WLR_RENDERER=pixman` y render por software.
+  `LIBSEAT_BACKEND=seatd`, `WLR_RENDERER=auto` (composición y scanout por GPU,
+  con caída a software si no hay GPU) y los perfiles de rendimiento de CPU y GPU
+  activos durante la sesión. Si el compositor o el juego fallan antes del primer
+  fotograma, reintenta con `WLR_RENDERER=pixman` y, como última red, con el
+  binario de respaldo `/usr/share/horizon/horizon-client.fallback`.
+- **Plants vs. Zombies** (`rootfs-overlay/usr/bin/pvz-session`): ejecuta el
+  port SDL Linux en Cage; guarda perfiles y partidas en `/var/lib/pvz`.
 - **Instalador** (`rootfs-overlay/usr/bin/gtc-install`): un script bash que hace
-  todo el trabajo y habla con el shell por líneas (`PROGRESS`, `DONE`, `ERR`).
+  todo el trabajo y notifica al shell el paso actual y el resultado (`STEP`,
+  `DONE`, `ERR`).
   Nunca ofrece el disco del medio en vivo: el shell lo excluye leyendo
   `/proc/mounts`, y el script lo vuelve a comprobar.
 - **Horizon (Minecraft 26.4.1 en Rust)**, modificado en
   `/run/media/gt/ADATA/horizon-main` y compilado en
-  `/run/media/gt/ADATA/horizon-build/target/fast/`: nombre local por defecto `Gtc9355`,
+  `/run/media/gt/ADATA/horizon-build/target/release/` (perfil release con
+  LTO thin, un codegen unit y `target-cpu=x86-64-v3`), nombre local por defecto `Gtc9355`,
   `/username <nombre>` persistente, idioma revisado y soporte de jugadores
   locales. Se instala en `/usr/share/horizon/` con sus recursos en
   `/usr/share/horizon/.local/horizon-client/26.4.1`; datos y partidas en
@@ -154,7 +168,7 @@ semillas. Para regenerar los recursos visuales: `python3 tools/make-assets.py`
 
 ## Auditoría
 
-- `cargo test --release`: 12/12 (shell), incluidas navegación, teclado, cuenta,
+- `cargo test --release`: 14/14 (shell), incluidas navegación, teclado, cuenta,
   instalador e interacción.
 - `cargo build --release` y `cargo clippy --release`: sin avisos (algunos
   lints de estilo se permiten a nivel de crate para no entorpecer el código
@@ -163,9 +177,11 @@ semillas. Para regenerar los recursos visuales: `python3 tools/make-assets.py`
 - `bash -n` sobre todos los scripts; `shellcheck` sin avisos (0.12.0).
 - `tools/pnginfo.py` decodifica los PNG de captura para auditarlos sin
   abrirlos a mano.
-- Pruebas en QEMU: ISO en vivo (shell, vídeo, cambio de foco, lanzamiento de
-  Minecraft y vuelta al shell), ISO instalador (detección de disco,
-  instalación completa en un disco vacío) y arranque del disco instalado.
+- Pruebas en QEMU: tráiler de PvZ al arrancar, lanzamiento de los dos juegos,
+  vuelta a Inicio al salir de PvZ, e instalación en un disco virtual vacío.
+- Mando Xbox virtual: movimiento con stick y cruceta, selección, plantado,
+  pala, recolección con ambos gatillos y menú. También se comprobó la
+  desconexión y reconexión en Linux.
 
 ## Estructura
 
@@ -180,3 +196,10 @@ DESIGN.md                     sistema de diseño de GTC
 
 Los recursos originales de marca y vídeo están en `/run/media/gt/ADATA/assets/` y las
 fuentes Barlow en `shell/assets/fonts/` (licencia OFL incluida).
+
+El port de PvZ se compila en `build/pvz-native` desde una revisión fija de
+PvZ-x64. `GTC_PVZ_DATA` indica el directorio local con `main.pak` y
+`properties/resources.xml` (por defecto, `SexyAppFramework/DebugVS2005` de la
+copia en Descargas). `GTC_PVZ_TRAILER_SRC` indica el archivo del tráiler. El
+constructor necesita también CMake, Ninja, un compilador C++, SDL2 compatible,
+`curl` y `unzip`. La fuente de Windows se usa únicamente como referencia.

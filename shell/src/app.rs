@@ -7,6 +7,7 @@
 use std::time::{Duration, Instant};
 
 use crate::input::{self, Raw};
+use crate::session::Game;
 use crate::settings::Settings;
 use crate::theme::{DESIGN_H, DESIGN_W};
 
@@ -58,7 +59,6 @@ pub enum Tab {
 pub const TABS: [&str; 3] = ["Inicio", "Ajustes", "Energía"];
 
 pub enum Screen {
-    Splash,
     /// Inicio: the video hero and the shelf.
     Home,
     /// Ajustes: rail of sections plus content panel.
@@ -67,8 +67,10 @@ pub enum Screen {
     Energy,
     Keyboard(Keyboard),
     /// The game session is starting; the shell comes back when it ends.
-    Launching,
+    Launching(Game),
 }
+
+pub const HOME_TILES: [&str; 4] = ["Plants vs. Zombies", "Minecraft", "Ajustes", "Energía"];
 
 /// The on-screen keyboard, same rows and keys as the reference keyboard.
 /// Row 4 holds the wide special keys.
@@ -259,12 +261,9 @@ pub struct App {
     pub toast: Option<Toast>,
     pub quit: bool,
     pub restart: bool,
-    /// Set when the game session should start; the platform layer runs it.
-    pub launch: bool,
     pub dirty: bool,
     /// Installer mode (`--installer`): replaces the console UI with the installer.
     pub installer: Option<crate::installer::Installer>,
-    splash_since: Instant,
     stick_x: i8,
     stick_y: i8,
     hat_x: i8,
@@ -276,7 +275,7 @@ impl App {
     pub fn new(settings: Settings) -> Self {
         let (clock, date) = now_strings();
         Self {
-            screen: Screen::Splash,
+            screen: Screen::Home,
             home_focus: 0,
             home_from: 0,
             home_anim: Instant::now(),
@@ -295,10 +294,8 @@ impl App {
             toast: None,
             quit: false,
             restart: false,
-            launch: false,
             dirty: true,
             installer: None,
-            splash_since: Instant::now(),
             stick_x: 0,
             stick_y: 0,
             hat_x: 0,
@@ -314,9 +311,9 @@ impl App {
 
     pub fn control_mode_label(&self) -> &'static str {
         if self.console_mode() {
-            "Consola (automático)"
+            "Consola"
         } else {
-            "PC (automático)"
+            "PC"
         }
     }
 
@@ -338,7 +335,6 @@ impl App {
                 ("Modo de control", RowKind::Status),
                 ("Teclado y ratón", RowKind::Status),
                 ("Mando conectado", RowKind::Pad),
-                ("Vibración", RowKind::Vibration),
             ],
             _ => vec![],
         }
@@ -351,7 +347,7 @@ impl App {
     /// Which top-level tab is lit in the top bar.
     pub fn tab(&self) -> Tab {
         match self.screen {
-            Screen::Splash | Screen::Home | Screen::Launching => Tab::Inicio,
+            Screen::Home | Screen::Launching(_) => Tab::Inicio,
             Screen::Settings | Screen::Keyboard(_) => Tab::Ajustes,
             Screen::Energy => Tab::Energia,
         }
@@ -388,7 +384,7 @@ impl App {
     }
 
     fn set_home_focus(&mut self, to: usize) {
-        let to = to % 3;
+        let to = to % HOME_TILES.len();
         if to != self.home_focus {
             self.home_from = self.home_focus;
             self.home_focus = to;
@@ -549,16 +545,8 @@ impl App {
         out
     }
 
-    /// Called every frame: clocks, animations, splash timeout, toasts.
     pub fn tick(&mut self, now: Instant) {
         self.update_clock();
-        if matches!(self.screen, Screen::Splash) && now.duration_since(self.splash_since) > Duration::from_millis(2200) {
-            self.screen = Screen::Home;
-            self.dirty = true;
-        }
-        if matches!(self.screen, Screen::Launching) {
-            self.dirty = true;
-        }
         if now.duration_since(self.home_anim) < Duration::from_millis(220) {
             self.dirty = true;
         }
@@ -580,8 +568,12 @@ impl App {
     pub fn handle(&mut self, ev: Event) {
         match ev {
             Event::MouseMove(x, y) => {
-                self.mouse = (x.clamp(0.0, DESIGN_W), y.clamp(0.0, DESIGN_H));
-                if crate::screens::hover(self, self.mouse.0, self.mouse.1) {
+                let next = (x.clamp(0.0, DESIGN_W), y.clamp(0.0, DESIGN_H));
+                let moved = next != self.mouse;
+                self.mouse = next;
+                if crate::screens::hover(self, self.mouse.0, self.mouse.1)
+                    || (moved && self.has_mouse && !self.console_mode())
+                {
                     self.dirty = true;
                 }
                 return;
@@ -605,7 +597,7 @@ impl App {
             return;
         }
         // Top-level tabs answer Q/E and LB/RB everywhere except while typing.
-        if !matches!(self.screen, Screen::Keyboard(_) | Screen::Launching) {
+        if !matches!(self.screen, Screen::Keyboard(_) | Screen::Launching(_)) {
             match ev {
                 Event::TabPrev => {
                     self.cycle_tab(-1);
@@ -619,26 +611,21 @@ impl App {
             }
         }
         match self.screen {
-            Screen::Splash => {
-                if !matches!(ev, Event::MouseMove(..)) {
-                    self.screen = Screen::Home;
-                }
-            }
             Screen::Home => self.home(ev),
             Screen::Settings => self.settings_screen(ev),
             Screen::Keyboard(_) => self.keyboard(ev),
             Screen::Energy => self.energy(ev),
-            Screen::Launching => {}
+            Screen::Launching(_) => {}
         }
     }
 
     fn home(&mut self, ev: Event) {
         match ev {
-            Event::Nav(Nav::Left | Nav::Up) => self.set_home_focus((self.home_focus + 2) % 3),
-            Event::Nav(Nav::Right | Nav::Down) => self.set_home_focus((self.home_focus + 1) % 3),
-            Event::Confirm => match self.home_focus {
-                0 => self.start_game(),
-                1 => {
+            Event::Nav(Nav::Left | Nav::Up) => self.set_home_focus(self.home_focus + HOME_TILES.len() - 1),
+            Event::Nav(Nav::Right | Nav::Down) => self.set_home_focus(self.home_focus + 1),
+            Event::Confirm => match (self.home_game(), self.home_focus) {
+                (Some(game), _) => self.start_game(game),
+                (None, 2) => {
                     self.in_content = false;
                     self.screen = Screen::Settings;
                 }
@@ -649,30 +636,33 @@ impl App {
             },
             Event::Info => {
                 let msg = match self.home_focus {
-                    0 => format!(
-                        "Minecraft 26.4.1 · Un jugador · Cuenta local {}",
+                    0 => "Plants vs. Zombies | Xbox: A interactúa, LB/RB plantas, LT/RT soles".to_owned(),
+                    1 => format!(
+                        "Minecraft 26.4.1 | Cuenta local: {}",
                         self.settings.username
                     ),
-                    1 => "Ajustes: cuenta, pantalla, sonido, control y red".to_owned(),
-                    _ => "Energía: suspender, reiniciar o apagar la consola".to_owned(),
+                    2 => "Ajustes: cuenta, pantalla, sonido, control y red".to_owned(),
+                    _ => "Suspender, reiniciar o apagar".to_owned(),
                 };
                 self.toast(msg);
-            }
-            Event::Favorite => {
-                if self.home_focus == 0 {
-                    self.toast("Minecraft está fijado en tu estante");
-                }
             }
             _ => {}
         }
     }
 
-    fn start_game(&mut self) {
-        if crate::session::available() {
-            self.screen = Screen::Launching;
-            self.launch = true;
+    pub fn home_game(&self) -> Option<Game> {
+        match self.home_focus {
+            0 => Some(Game::PlantsVsZombies),
+            1 => Some(Game::Minecraft),
+            _ => None,
+        }
+    }
+
+    fn start_game(&mut self, game: Game) {
+        if game.available() {
+            self.screen = Screen::Launching(game);
         } else {
-            self.error_toast("Minecraft no está instalado en este entorno");
+            self.error_toast(format!("{} no está instalado", game.title()));
         }
     }
 
@@ -736,10 +726,6 @@ impl App {
                             let text = self.settings.username.clone();
                             self.screen = Screen::Keyboard(Keyboard::new(text));
                         }
-                        Some(RowKind::Vibration) => {
-                            self.settings.vibration = !self.settings.vibration;
-                            let _ = self.settings.save();
-                        }
                         Some(RowKind::Pad) => {
                             let text = self
                                 .pad
@@ -753,12 +739,12 @@ impl App {
             }
             Event::Info => {
                 let msg = match self.settings_tab {
-                    0 => "Tu nombre de jugador se usa en servidores offline".to_owned(),
-                    1 => "GTC se ajusta sola a cualquier resolución".to_owned(),
-                    2 => "El volumen también se aplica al juego".to_owned(),
-                    3 => "Modo automático: PC sin mando; Consola al conectar un mando".to_owned(),
-                    4 => "La red se configura sola por DHCP".to_owned(),
-                    _ => "GTC 1.0 · consola para PC".to_owned(),
+                    0 => "Nombre local para partidas sin autenticación",
+                    1 => "Resolución de /dev/fb0",
+                    2 => "Volumen configurado de ALSA",
+                    3 => "El modo Consola se activa al conectar un mando",
+                    4 => "Estado y MAC de las interfaces de red",
+                    _ => "GTC 1.0",
                 };
                 self.toast(msg);
             }
@@ -878,7 +864,6 @@ impl App {
 pub enum RowKind {
     Button,
     Volume,
-    Vibration,
     Pad,
     Status,
 }
@@ -977,7 +962,7 @@ mod tests {
         a.handle(Event::Nav(Nav::Left));
         assert_eq!(a.home_focus, 0);
         a.handle(Event::Nav(Nav::Left));
-        assert_eq!(a.home_focus, 2);
+        assert_eq!(a.home_focus, HOME_TILES.len() - 1);
         a.handle(Event::Confirm);
         assert!(matches!(a.screen, Screen::Energy));
         a.handle(Event::Back);
@@ -1053,7 +1038,8 @@ mod tests {
         kb.step(Nav::Right);
         kb.press(kb.row, kb.col); // Borrar
         assert_eq!(kb.text, "Qw");
-        assert_eq!(kb.step_kb_to_accept(), true);
+        kb.step(Nav::Right); // Aceptar
+        assert_eq!(kb.press(kb.row, kb.col), Some(true));
     }
 
     #[test]
@@ -1078,18 +1064,5 @@ mod tests {
         if let Screen::Keyboard(kb) = &a.screen {
             assert_eq!(kb.text, "A");
         }
-    }
-}
-
-impl Keyboard {
-    #[cfg(test)]
-    fn step_kb_to_accept(&mut self) -> bool {
-        while self.row < KB_ROWS.len() {
-            self.step(Nav::Down);
-        }
-        while self.col < 3 {
-            self.step(Nav::Right);
-        }
-        self.press(self.row, self.col) == Some(true)
     }
 }

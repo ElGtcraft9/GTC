@@ -10,7 +10,7 @@ Events are seconds (from QEMU start) and an action:
   <qemu key>      sendkey, e.g. ret, esc, left, right, up, down, tab,
                   shift-a, q, e, i, f, spc, backspace
   wait:<seconds>  mark (no-op; the next event's time adds the delay)
-  type:<text>     types ASCII letters/digits (lowercase) with sendkey
+  type:<text>     types ASCII letters, digits, underscores and spaces
 Serial output goes to WORK/serial.log. The QEMU pid is stored in WORK/qemu.pid.
 With --detach the script returns after starting QEMU and connecting; use
 --monitor CMD later? Not supported; keep it simple: one run, then exit.
@@ -19,6 +19,7 @@ import argparse
 import os
 import shutil
 import socket
+import string
 import subprocess
 import sys
 import time
@@ -102,25 +103,25 @@ def main():
         s.sendall((line + "\n").encode())
         time.sleep(0.15)
 
-    key_aliases = {
-        "left": "left", "right": "right", "up": "up", "down": "down",
-        "ret": "ret", "enter": "ret", "esc": "esc", "tab": "tab", "spc": "spc",
-        "backspace": "backspace", "q": "q", "e": "e", "i": "i", "f": "f",
-        "a": "a", "b": "b", "x": "x", "y": "y", "s": "s", "w": "w",
+    key_names = set(string.ascii_lowercase + string.digits) | {
+        "left", "right", "up", "down", "ret", "esc", "tab", "spc",
+        "backspace", "shift", "minus",
     }
 
     def sendkey(spec):
-        for part in spec.split("+"):
-            if part not in key_aliases:
-                print(f"  (unknown key {part})")
+        keys = spec.replace("+", "-").split("-")
+        keys = ["ret" if key == "enter" else key for key in keys]
+        for key in keys:
+            if key not in key_names:
+                print(f"  (unknown key {key})")
                 return
-        send("sendkey " + spec)
+        send("sendkey " + "-".join(keys))
 
     def send_text(text):
         for ch in text:
-            if ch.isalpha():
+            if ch in string.ascii_letters:
                 sendkey(ch.lower() if ch.islower() else "shift-" + ch.lower())
-            elif ch.isdigit():
+            elif ch in string.digits:
                 sendkey(ch)
             elif ch == "_":
                 sendkey("shift-minus")

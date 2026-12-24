@@ -8,9 +8,6 @@ use std::path::PathBuf;
 pub struct Settings {
     pub username: String,
     pub volume: u8,
-    pub vibration: bool,
-    /// The interface scale as a multiplier (1.0 fits the screen height).
-    pub ui_scale: f32,
 }
 
 impl Default for Settings {
@@ -18,8 +15,6 @@ impl Default for Settings {
         Self {
             username: "Gtc9355".to_owned(),
             volume: 70,
-            vibration: true,
-            ui_scale: 1.0,
         }
     }
 }
@@ -71,8 +66,6 @@ impl Settings {
                     }
                 }
                 "volume" => s.volume = v.trim().parse().unwrap_or(s.volume),
-                "vibration" => s.vibration = v.trim() == "1",
-                "ui_scale" => s.ui_scale = v.trim().parse().unwrap_or(1.0),
                 _ => {}
             }
         }
@@ -82,13 +75,7 @@ impl Settings {
     pub fn save(&self) -> Result<(), String> {
         let dir = Self::dir();
         fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        let text = format!(
-            "# GTC account and display settings\nusername={}\nvolume={}\nvibration={}\nui_scale={}\n",
-            self.username,
-            self.volume,
-            u8::from(self.vibration),
-            self.ui_scale
-        );
+        let text = format!("username={}\nvolume={}\n", self.username, self.volume);
         fs::write(Self::path(), text).map_err(|e| e.to_string())
     }
 }

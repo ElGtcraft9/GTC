@@ -189,7 +189,6 @@ impl Inputs {
             }
             let has_abs_x = bit(&abs_bits, ABS_X);
             let has_abs_y = bit(&abs_bits, ABS_Y);
-            let has_hat = bit(&abs_bits, ABS_HAT0X) || bit(&abs_bits, ABS_HAT0Y);
             let has_rel = bit(&rel_bits, REL_X) || bit(&rel_bits, REL_Y);
             let has_mouse_btn = bit(&key_bits, BTN_LEFT) || bit(&key_bits, BTN_RIGHT);
             let has_pad_btn = bit(&key_bits, BTN_SOUTH)
@@ -206,7 +205,7 @@ impl Inputs {
                 || bit(&key_bits, BTN_DPAD_RIGHT);
             // Some pads (and controllers with a touchpad) also expose mouse
             // buttons or absolute axes, so gamepad capabilities win first.
-            let kind = if has_pad_btn || has_hat {
+            let kind = if has_pad_btn {
                 Kind::Pad
             } else if has_mouse_btn && has_abs_x && has_abs_y {
                 Kind::PointerAbs

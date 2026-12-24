@@ -1,6 +1,5 @@
 #!/bin/bash
-# GTC: the console's first process. One appliance account, no desktop, no
-# display manager: the shell owns the screen and starts the game.
+# Start the GTC shell or installer as PID 1's foreground process.
 export PATH=/usr/local/bin:/usr/bin:/usr/sbin:/bin:/sbin
 export HOME=/root
 export TERM=linux
@@ -17,10 +16,18 @@ mkdir -p /run/gtc /run/dbus /dev/shm
 chmod 1777 /dev/shm
 echo gtc > /etc/hostname
 
-# The shell owns the screen: no kernel chatter over it and no blanking.
+# Keep CPU clocks at their highest available frequency: the kernel may come
+# up on a powersaving/userspace governor, and the game is CPU bound too.
+for governor in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
+    [ -w "$governor" ] && echo performance > "$governor" 2>/dev/null || true
+done
+for epp in /sys/devices/system/cpu/cpu*/cpufreq/energy_performance_preference; do
+    [ -w "$epp" ] && echo performance > "$epp" 2>/dev/null || true
+done
+
+# Keep kernel messages off the framebuffer console.
 echo 0 > /proc/sys/kernel/printk 2>/dev/null
 
-# A crisp console font when the package is there.
 setfont ter-v24n >/dev/null 2>&1 || true
 
 # Device management: DRM, input, sound, network and USB devices all appear
@@ -52,7 +59,7 @@ if [ -x /usr/bin/gtc-volume ]; then
     /usr/bin/gtc-volume 70 >/dev/null 2>&1 || true
 fi
 
-# Network: every link up, then DHCP in the background.
+# Bring up interfaces and start DHCP in the background.
 for f in /sys/class/net/*; do
     n=$(basename "$f")
     [ "$n" = lo ] && continue
@@ -69,7 +76,6 @@ rfkill unblock bluetooth >/dev/null 2>&1 || true
 seatd -u root -g root -l error >/dev/null 2>&1 &
 sleep 0.2
 
-# The console UI. When it exits, the console is done.
 if [ -n "${GTC_INSTALLER:-}" ]; then
     /usr/bin/horizonos-shell --installer
 else

@@ -1,10 +1,7 @@
-//! The GTC installer: pick the target disk (auto-detected), press one button,
-//! watch the progress. The real work is done by `/usr/bin/gtc-install`, which
-//! partitions the disk, formats it, copies the live system and installs the
-//! UEFI boot loader. Its stdout is a tiny protocol:
+//! Disk selection and status from `/usr/bin/gtc-install`:
 //!
 //! ```text
-//! PROGRESS <0-100> <text>
+//! STEP <text>
 //! DONE <text>
 //! ERR <text>
 //! ```
@@ -13,7 +10,6 @@ use std::fs;
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
-use std::time::Instant;
 
 use crate::app::{App, Event, Nav};
 
@@ -40,11 +36,7 @@ pub struct Installer {
     /// 0 = disk selector, 1 = primary button, 2 = secondary button.
     pub focus: usize,
     pub state: State,
-    /// 0..1
-    pub progress: f32,
     pub step: String,
-    pub log: String,
-    pub anim: Instant,
     rx: Option<Receiver<String>>,
     child: Option<Child>,
 }
@@ -58,16 +50,13 @@ impl Installer {
             sel: 0,
             focus,
             state: State::Intro,
-            progress: 0.0,
             step: String::new(),
-            log: String::new(),
-            anim: Instant::now(),
             rx: None,
             child: None,
         }
     }
 
-    pub fn demo(state: State, progress: f32, step: &str) -> Self {
+    pub fn demo(state: State, step: &str) -> Self {
         Self {
             disks: vec![Disk {
                 dev: "/dev/nvme0n1".into(),
@@ -77,10 +66,7 @@ impl Installer {
             sel: 0,
             focus: 1,
             state,
-            progress,
             step: step.into(),
-            log: String::new(),
-            anim: Instant::now(),
             rx: None,
             child: None,
         }
@@ -95,11 +81,8 @@ impl Installer {
             return;
         };
         let script = std::env::var("GTC_INSTALLER_SCRIPT").unwrap_or_else(|_| SCRIPT.to_owned());
-        self.progress = 0.0;
-        self.step = "Preparando la instalación…".into();
-        self.log.clear();
+        self.step.clear();
         self.state = State::Running;
-        self.anim = Instant::now();
         match Command::new(&script)
             .arg(&disk.dev)
             .stdin(Stdio::null())
@@ -201,86 +184,45 @@ fn detect_disks() -> Vec<Disk> {
     out
 }
 
-/// Polls the running installer process. Called from `App::tick`.
 pub fn tick(app: &mut App) {
-    let mut dirty = false;
-    if let Some(inst) = app.installer.as_mut() {
-        if inst.state != State::Running || inst.rx.is_none() {
-            if inst.state == State::Running {
-                // Demo/screenshot state: keep the spinner alive.
-                dirty = true;
-            }
-            if dirty {
+    let Some(inst) = &mut app.installer else { return };
+    let Some(rx) = &inst.rx else { return };
+    loop {
+        match rx.try_recv() {
+            Ok(line) => {
+                // Older installer scripts report the same phase after a percentage.
+                let step = line.strip_prefix("STEP ").or_else(|| {
+                    line.strip_prefix("PROGRESS ")?.split_once(' ').map(|(_, text)| text)
+                });
+                if let Some(text) = step {
+                    inst.step = text.to_owned();
+                } else if line == "DONE" || line.starts_with("DONE ") {
+                    inst.state = State::Done;
+                    break;
+                } else if let Some(text) = line.strip_prefix("ERR") {
+                    inst.state = State::Failed(text.trim().to_owned());
+                    break;
+                } else {
+                    continue;
+                }
                 app.dirty = true;
             }
-            return;
-        }
-        let mut finished = false;
-        let mut disconnected = false;
-        if let Some(rx) = &inst.rx {
-            loop {
-                match rx.try_recv() {
-                    Ok(line) => {
-                        dirty = true;
-                        if let Some(rest) = line.strip_prefix("PROGRESS ") {
-                            let (num, text) = rest.split_once(' ').unwrap_or((rest, ""));
-                            if let Ok(p) = num.parse::<f32>() {
-                                inst.progress = (p / 100.0).clamp(0.0, 1.0);
-                            }
-                            inst.step = text.to_owned();
-                        } else if let Some(text) = line.strip_prefix("DONE") {
-                            inst.progress = 1.0;
-                            inst.step = text.trim().to_owned();
-                            inst.state = State::Done;
-                            finished = true;
-                        } else if let Some(text) = line.strip_prefix("ERR") {
-                            let msg = text.trim().to_owned();
-                            inst.log = msg.clone();
-                            inst.state = State::Failed(msg);
-                            finished = true;
-                        } else if !line.trim().is_empty() {
-                            inst.log = line;
-                        }
-                    }
-                    Err(TryRecvError::Empty) => break,
-                    Err(TryRecvError::Disconnected) => {
-                        disconnected = true;
-                        break;
-                    }
-                }
-            }
-        }
-        if finished {
-            inst.rx = None;
-            if let Some(mut c) = inst.child.take() {
-                let _ = c.wait();
-            }
-        } else if disconnected {
-            inst.rx = None;
-            let status = inst.child.as_mut().and_then(|c| c.try_wait().ok()).flatten();
-            if status.is_some_and(|s| s.success()) && inst.state == State::Running {
-                inst.progress = 1.0;
-                inst.state = State::Done;
-            } else if inst.state == State::Running {
-                let msg = if inst.step.is_empty() {
-                    "La instalación no terminó correctamente".to_owned()
-                } else {
-                    format!("La instalación falló: {}", inst.step)
-                };
-                inst.state = State::Failed(msg);
-            }
-            if let Some(mut c) = inst.child.take() {
-                let _ = c.wait();
-            }
-        } else if let Some(c) = inst.child.as_mut() {
-            // The process may have ended; the last lines are still queued in
-            // the channel and are picked up on the next tick.
-            let _ = c.try_wait();
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => break,
         }
     }
-    if dirty {
-        app.dirty = true;
+    inst.rx = None;
+    let status = inst.child.take().and_then(|mut child| child.wait().ok());
+    if inst.state == State::Running {
+        inst.state = if status.is_some_and(|s| s.success()) {
+            State::Done
+        } else if inst.step.is_empty() {
+            State::Failed("La instalación no terminó".into())
+        } else {
+            State::Failed(format!("La instalación falló: {}", inst.step))
+        };
     }
+    app.dirty = true;
 }
 
 /// A click on the installer screen. Returns true when it should count as a
@@ -332,7 +274,7 @@ pub fn click(app: &mut App, x: f32, y: f32) -> bool {
     }
 }
 
-/// Installs the mouse hover: returns true when the focus moved.
+/// Returns true when the pointer moves the focus.
 pub fn hover(app: &mut App, x: f32, y: f32) -> bool {
     let Some(inst) = app.installer.as_mut() else {
         return false;
@@ -455,7 +397,6 @@ pub fn handle(app: &mut App, ev: Event) {
                 if inst.focus == 0 {
                     inst.state = State::Intro;
                     inst.focus = 1;
-                    inst.log.clear();
                 } else {
                     app.quit = true;
                 }
@@ -463,7 +404,6 @@ pub fn handle(app: &mut App, ev: Event) {
             Event::Back | Event::PadBack => {
                 inst.state = State::Intro;
                 inst.focus = 1;
-                inst.log.clear();
             }
             _ => {}
         },
@@ -482,7 +422,24 @@ mod tests {
     }
 
     #[test]
-    fn progress_is_clamped() {
-        assert!((120.0f32 / 100.0).clamp(0.0, 1.0) == 1.0);
+    fn installer_shows_steps_without_legacy_percentages() {
+        let mut app = App::new(crate::settings::Settings::default());
+        let (tx, rx) = channel();
+        let mut installer = Installer::demo(State::Running, "");
+        installer.rx = Some(rx);
+        app.installer = Some(installer);
+
+        tx.send("PROGRESS 36 Copiando el sistema".into()).unwrap();
+        tick(&mut app);
+        assert_eq!(app.installer.as_ref().unwrap().step, "Copiando el sistema");
+        assert_eq!(app.installer.as_ref().unwrap().state, State::Running);
+
+        tx.send("STEP Instalando el cargador UEFI".into()).unwrap();
+        tick(&mut app);
+        assert_eq!(app.installer.as_ref().unwrap().step, "Instalando el cargador UEFI");
+
+        tx.send("DONE GTC se instaló en /dev/vda".into()).unwrap();
+        tick(&mut app);
+        assert_eq!(app.installer.as_ref().unwrap().state, State::Done);
     }
 }

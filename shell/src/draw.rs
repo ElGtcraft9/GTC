@@ -1,6 +1,4 @@
-//! The renderer: tiny-skia for shapes and images, fontdue for text. Everything
-//! is laid out in 1080p design units and scaled to the real screen, so a 720p
-//! TV and a 4K monitor see the same composition.
+//! Draw shapes and text on a 1920×1080 canvas scaled to the display.
 
 use std::collections::HashMap;
 use std::io::Cursor;
@@ -9,7 +7,7 @@ use std::rc::Rc;
 use fontdue::{Font, FontSettings, Metrics};
 use tiny_skia::{
     Color, FillRule, FilterQuality, LinearGradient, Paint, PathBuilder, Pattern, Pixmap, Point,
-    RadialGradient, SpreadMode, Stroke, Transform,
+    SpreadMode, Stroke, Transform,
 };
 
 use crate::theme::*;
@@ -19,8 +17,6 @@ use crate::theme::*;
 pub enum Img {
     /// The full GTC logo (hexagon + wordmark), transparent.
     Full,
-    /// The hexagon mark alone, transparent.
-    Mark,
     /// A 1080p frame of the trailer, used until the video produces frames.
     Poster,
 }
@@ -39,10 +35,9 @@ const FONT_BYTES: [(&[u8], Face); 5] = [
     ),
 ];
 
-const IMG_BYTES: [(&[u8], Img); 3] = [
-    (include_bytes!("../assets/gtc_full.png"), Img::Full),
-    (include_bytes!("../assets/gtc_mark.png"), Img::Mark),
-    (include_bytes!("../assets/poster.png"), Img::Poster),
+const IMG_BYTES: [&[u8]; 2] = [
+    include_bytes!("../assets/gtc_full.png"),
+    include_bytes!("../assets/poster.png"),
 ];
 
 fn face_index(f: Face) -> usize {
@@ -133,7 +128,7 @@ pub struct Renderer {
     pub oy: f32,
     fonts: Vec<Font>,
     glyphs: HashMap<(u8, u32, char), Glyph>,
-    images: [Pixmap; 3],
+    images: [Pixmap; 2],
     /// Design-space clip for text, when a caller clips a region.
     clip: Option<DRect>,
 }
@@ -147,7 +142,7 @@ impl Renderer {
             .iter()
             .map(|(b, _)| Font::from_bytes(*b, FontSettings::default()).expect("bundled font"))
             .collect();
-        let images = IMG_BYTES.map(|(b, _)| decode_png(b));
+        let images = IMG_BYTES.map(decode_png);
         Self {
             pm: Pixmap::new(w, h).expect("a pixmap"),
             w,
@@ -297,41 +292,6 @@ impl Renderer {
         }
     }
 
-    /// A soft radial glow: a real gradient, so it has no rings.
-    pub fn glow(&mut self, cx: f32, cy: f32, radius: f32, c: Rgba) {
-        let centre = Point::from_xy(self.px(cx), self.py(cy));
-        let fade = |t: f32| {
-            let a = (c[3] as f32 * (1.0 - t).powf(2.2)) as u8;
-            [c[0], c[1], c[2], a]
-        };
-        let stops = vec![
-            tiny_skia::GradientStop::new(0.0, color(fade(0.0))),
-            tiny_skia::GradientStop::new(0.45, color(fade(0.45))),
-            tiny_skia::GradientStop::new(0.75, color(fade(0.75))),
-            tiny_skia::GradientStop::new(1.0, color([c[0], c[1], c[2], 0])),
-        ];
-        let Some(shader) = RadialGradient::new(
-            centre,
-            centre,
-            self.p(radius),
-            stops,
-            SpreadMode::Pad,
-            Transform::identity(),
-        ) else {
-            return;
-        };
-        let rr = self.to_px(DRect::new(
-            cx - radius,
-            cy - radius,
-            radius * 2.0,
-            radius * 2.0,
-        ));
-        let mut paint = Paint::default();
-        paint.shader = shader;
-        paint.anti_alias = true;
-        self.pm.fill_rect(rr, &paint, Transform::identity(), None);
-    }
-
     /// A vertical multi-stop gradient over `r`: `(t, colour)` with `t` 0..=1.
     pub fn gradient_v(&mut self, r: DRect, stops: &[(f32, Rgba)]) {
         let rr = self.to_px(r);
@@ -380,8 +340,7 @@ impl Renderer {
     pub fn image(&mut self, img: Img, r: DRect, cover: bool) {
         let idx = match img {
             Img::Full => 0,
-            Img::Mark => 1,
-            Img::Poster => 2,
+            Img::Poster => 1,
         };
         let pix = &self.images[idx];
         let (iw, ih) = (pix.width() as f32, pix.height() as f32);
@@ -491,8 +450,6 @@ impl Renderer {
         self.clip = clip;
     }
 
-    // ---- Text -------------------------------------------------------------
-
     /// Rasterised glyphs are cached; cloning the `Rc` is free.
     fn glyph(&mut self, c: char, px: f32, face: Face) -> Glyph {
         let fi = face_index(face);
@@ -520,20 +477,6 @@ impl Renderer {
 
     /// Draws `text` with its baseline at `y`. Returns its advance in design units.
     pub fn text(&mut self, text: &str, x: f32, y: f32, size: f32, face: Face, c: Rgba) -> f32 {
-        self.text_tracked(text, x, y, size, face, c, 0.0)
-    }
-
-    /// As [`Self::text`], with extra space between characters in design units.
-    pub fn text_tracked(
-        &mut self,
-        text: &str,
-        x: f32,
-        y: f32,
-        size: f32,
-        face: Face,
-        c: Rgba,
-        tracking: f32,
-    ) -> f32 {
         let px = size * self.scale;
         let base = self.py(y);
         let mut pen = self.px(x);
@@ -591,7 +534,7 @@ impl Renderer {
                     }
                 }
             }
-            pen += m.advance_width + tracking * self.scale;
+            pen += m.advance_width;
         }
         (pen - start) / self.scale
     }

@@ -7,8 +7,7 @@ use std::io::Read;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
-use std::thread;
-use std::time::Duration;
+use std::thread::{self, JoinHandle};
 
 pub struct Frame {
     pub w: u32,
@@ -19,19 +18,20 @@ pub struct Frame {
 
 pub struct Video {
     latest: Arc<Mutex<Option<Arc<Frame>>>>,
-    child: Arc<Mutex<Option<Child>>>,
+    child: Option<Child>,
+    reader: Option<JoinHandle<()>>,
 }
 
 impl Video {
     /// Starts decoding `path` at `w`×`h`, looped and muted. Returns a handle
-    /// even when the video cannot start; `alive()` reports whether it did.
+    /// even when the video cannot start.
     pub fn start(path: &str, w: u32, h: u32) -> Self {
         let latest: Arc<Mutex<Option<Arc<Frame>>>> = Arc::new(Mutex::new(None));
-        let child: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
         if !Path::new(path).is_file() || w == 0 || h == 0 {
             return Self {
                 latest,
-                child,
+                child: None,
+                reader: None,
             };
         }
         let ffmpeg = std::env::var("GTC_FFMPEG").unwrap_or_else(|_| "ffmpeg".to_owned());
@@ -70,7 +70,8 @@ impl Video {
                 eprintln!("GTC: no se pudo iniciar ffmpeg: {e}");
                 return Self {
                     latest,
-                    child,
+                    child: None,
+                    reader: None,
                 };
             }
         };
@@ -78,18 +79,17 @@ impl Video {
             Some(s) => s,
             None => {
                 let _ = proc.kill();
+                let _ = proc.wait();
                 return Self {
                     latest,
-                    child,
+                    child: None,
+                    reader: None,
                 };
             }
         };
-        *child.lock().unwrap() = Some(proc);
-
         let frame_len = (w as usize) * (h as usize) * 4;
         let latest_t = latest.clone();
-        let child_t = child.clone();
-        let _ = thread::Builder::new()
+        let reader = thread::Builder::new()
             .name("gtc-video".into())
             .spawn(move || {
                 let mut seq = 0u64;
@@ -120,17 +120,30 @@ impl Video {
                         *slot = Some(frame);
                     }
                 }
-                // Reap the child when decoding ends for any reason.
-                if let Ok(mut guard) = child_t.lock() {
-                    if let Some(mut c) = guard.take() {
-                        let _ = c.wait();
-                    }
-                }
             });
-        Self { latest, child }
+        match reader {
+            Ok(reader) => Self {
+                latest,
+                child: Some(proc),
+                reader: Some(reader),
+            },
+            Err(error) => {
+                eprintln!("GTC: no se pudo leer el vídeo: {error}");
+                let _ = proc.kill();
+                let _ = proc.wait();
+                Self {
+                    latest,
+                    child: None,
+                    reader: None,
+                }
+            }
+        }
     }
 
-    pub fn latest(&self) -> Option<Arc<Frame>> {
+    pub fn latest(&mut self) -> Option<Arc<Frame>> {
+        if self.child.as_mut().is_some_and(|child| matches!(child.try_wait(), Ok(Some(_)))) {
+            self.child = None;
+        }
         self.latest.lock().ok().and_then(|g| g.clone())
     }
 
@@ -138,13 +151,12 @@ impl Video {
 
 impl Drop for Video {
     fn drop(&mut self) {
-        // Killing closes the pipe; the reader thread sees EOF, takes the child
-        // out of the slot and reaps it.
-        if let Ok(mut guard) = self.child.lock() {
-            if let Some(c) = guard.as_mut() {
-                let _ = c.kill();
-            }
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
         }
-        thread::sleep(Duration::from_millis(5));
+        if let Some(reader) = self.reader.take() {
+            let _ = reader.join();
+        }
     }
 }

@@ -1,17 +1,12 @@
-//! Every GTC screen, drawn in 1080p design units.
-//!
-//! The composition follows the reference launcher: full-bleed cinematic art
-//! behind a tinted veil, text tabs at the top, a flat shelf of tiles with a
-//! white focus border, white primary buttons, and a hint bar at the bottom.
+//! GTC screens in 1920×1080 design units.
 
 use std::time::Instant;
 
-use crate::app::{
-    App, KB_ROWS, KB_SPECIALS, Screen, Tab, TABS, SETTINGS_TABS, TOAST_TTL,
-};
+use crate::app::{App, Screen, Tab, HOME_TILES, KB_ROWS, SETTINGS_TABS, TABS, TOAST_TTL};
 use crate::art;
 use crate::draw::{DRect, Img, Renderer};
 use crate::installer::{self, Installer, State as InstState};
+use crate::session::Game;
 use crate::theme::*;
 use crate::video::Frame;
 
@@ -25,10 +20,10 @@ pub fn draw(app: &App, r: &mut Renderer, frame: Option<&Frame>) {
     if let Some(inst) = &app.installer {
         installer_screen(app, inst, r);
         draw_toast(app, r);
+        draw_cursor(app, r);
         return;
     }
     match &app.screen {
-        Screen::Splash => splash(r),
         Screen::Home => {
             home(app, r, frame);
             home_hints(app, r);
@@ -41,19 +36,44 @@ pub fn draw(app: &App, r: &mut Renderer, frame: Option<&Frame>) {
         Screen::Keyboard(kb) => {
             settings(app, r);
             dim(r, 200);
-            keyboard(kb, r);
+            keyboard(app, kb, r);
         }
         Screen::Energy => {
             energy(app, r);
             energy_hints(app, r);
         }
-        Screen::Launching => {
-            home(app, r, frame);
-            dim(r, 205);
-            launching(r);
-        }
+        Screen::Launching(game) => launching(r, *game),
     }
     draw_toast(app, r);
+    draw_cursor(app, r);
+}
+
+fn draw_cursor(app: &App, r: &mut Renderer) {
+    if !app.has_mouse || app.console_mode() {
+        return;
+    }
+    let (x, y) = app.mouse;
+    // Keep the pointer visible over both light and dark frames.
+    let shadow = [
+        (x + 1.0, y + 1.0),
+        (x + 1.0, y + 25.0),
+        (x + 7.0, y + 19.5),
+        (x + 11.5, y + 29.0),
+        (x + 15.0, y + 27.5),
+        (x + 10.5, y + 18.0),
+        (x + 18.0, y + 18.0),
+    ];
+    let arrow = [
+        (x, y),
+        (x, y + 24.0),
+        (x + 6.0, y + 18.5),
+        (x + 10.5, y + 28.0),
+        (x + 14.0, y + 26.5),
+        (x + 9.5, y + 17.0),
+        (x + 17.0, y + 17.0),
+    ];
+    r.polygon(&shadow, rgba(0x000000, 180));
+    r.polygon(&arrow, rgba(0xFFFFFF, 255));
 }
 
 fn dim(r: &mut Renderer, alpha: u8) {
@@ -65,8 +85,6 @@ fn ease_out(t: f32) -> f32 {
     1.0 - (1.0 - t).powi(3)
 }
 
-// ---- Shared chrome ----------------------------------------------------------
-
 fn tab_index(tab: Tab) -> usize {
     match tab {
         Tab::Inicio => 0,
@@ -76,10 +94,8 @@ fn tab_index(tab: Tab) -> usize {
 }
 
 fn top_bar(app: &App, r: &mut Renderer) {
-    // The GTC logo (hexagon + wordmark) at the left.
     r.image(Img::Full, DRect::new(MARGIN, 26.0, 124.0, 36.0), false);
 
-    // Text tabs, like the reference launcher.
     let active = tab_index(app.tab());
     for (i, label) in TABS.iter().enumerate() {
         let f = i == active;
@@ -118,7 +134,6 @@ fn top_bar(app: &App, r: &mut Renderer) {
     r.text_right(&app.date, clock_right, 52.0, 14.0, Face::Regular, TEXT_2);
     let clock_right = clock_right - date_w - 18.0;
     r.text_right(&app.clock, clock_right, 52.0, 17.0, Face::SemiBold, TEXT);
-    let _ = &app.clock;
 }
 
 fn hints(r: &mut Renderer, items: &[(&str, &str)], cap_y: f32) {
@@ -143,13 +158,13 @@ fn hints(r: &mut Renderer, items: &[(&str, &str)], cap_y: f32) {
 
 fn pad_hints<'a>(
     app: &App,
-    pad: &[(&'a str, &'a str)],
-    keys: &[(&'a str, &'a str)],
-) -> Vec<(&'a str, &'a str)> {
+    pad: &'a [(&'a str, &'a str)],
+    keys: &'a [(&'a str, &'a str)],
+) -> &'a [(&'a str, &'a str)] {
     if app.pad.is_some() {
-        pad.to_vec()
+        pad
     } else {
-        keys.to_vec()
+        keys
     }
 }
 
@@ -173,28 +188,7 @@ fn draw_toast(app: &App, r: &mut Renderer) {
     r.set_clip(None);
 }
 
-// ---- Splash -----------------------------------------------------------------
-
-fn splash(r: &mut Renderer) {
-    r.clear(BG);
-    r.glow(960.0, 430.0, 760.0, rgba(0x2F6BFF, 26));
-    r.image(Img::Mark, DRect::new(960.0 - 82.0, 366.0, 164.0, 163.0), false);
-    r.text_center("GTC", 960.0, 604.0, 34.0, Face::CondBold, TEXT);
-    r.text_center("hecho para jugar", 960.0, 634.0, 15.0, Face::Medium, TEXT_2);
-    r.round_rect(DRect::new(810.0, 700.0, 300.0, 3.0), 1.5, rgba(0xFFFFFF, 36));
-    let t = (Instant::now().saturating_duration_since(SPLASH_START.with(|s| *s)).as_secs_f32()
-        / 2.2)
-        .clamp(0.0, 1.0);
-    r.round_rect(DRect::new(810.0, 700.0, 300.0 * t, 3.0), 1.5, FOCUS);
-}
-
-thread_local! {
-    static SPLASH_START: Instant = Instant::now();
-}
-
-// ---- Home (Inicio) ----------------------------------------------------------
-
-const TILES: [&str; 3] = ["Minecraft", "Ajustes", "Energía"];
+const HOME_ACTION: DRect = DRect::new(MARGIN, 692.0, 152.0, 56.0);
 
 fn tile_rect(i: usize) -> DRect {
     DRect::new(MARGIN + i as f32 * (224.0 + 20.0), 872.0, 224.0, 132.0)
@@ -204,12 +198,14 @@ fn home(app: &App, r: &mut Renderer, frame: Option<&Frame>) {
     // The trailer is the hero: full-bleed video, poster until the first frame.
     if let Some(f) = frame {
         r.blit_frame(&f.rgba, f.w, f.h);
-    } else {
+    } else if app.home_game() == Some(Game::Minecraft) {
         r.image(Img::Poster, FULL, true);
+    } else {
+        r.clear(BG);
     }
 
     // Veils: the art stays visible at the top; the bottom sinks into the dark.
-    let more_dark = if app.home_focus == 0 { 0 } else { 46 };
+    let more_dark = if app.home_game().is_some() { 0 } else { 46 };
     r.gradient_v(
         FULL,
         &[
@@ -233,38 +229,24 @@ fn home(app: &App, r: &mut Renderer, frame: Option<&Frame>) {
 
     top_bar(app, r);
 
-    let (title, sub, action) = match app.home_focus {
-        0 => (
-            "Minecraft",
-            "Java Edition · 26.4.1 · Mundo abierto en solitario",
-            "Jugar",
-        ),
-        1 => (
-            "Ajustes",
-            "Cuenta local, pantalla, sonido y control",
-            "Abrir",
-        ),
-        _ => (
-            "Energía",
-            "Suspender, reiniciar o apagar la consola",
-            "Abrir",
-        ),
-    };
+    let title = HOME_TILES[app.home_focus];
+    let play = app.home_game().is_some();
+    let action = if play { "Jugar" } else { "Abrir" };
     r.text(title, MARGIN - 4.0, 610.0, TYPE_DISPLAY, Face::CondBold, TEXT);
-    r.text(sub, MARGIN, 654.0, 19.0, Face::Medium, TEXT_2);
+    if app.home_game() == Some(Game::Minecraft) {
+        r.text("26.4.1", MARGIN, 654.0, 19.0, Face::Medium, TEXT_2);
+    }
 
-    // White primary button: the only saturated surface on the screen.
-    let pw = r.measure(action, 21.0, Face::SemiBold) + 88.0;
-    let pill = DRect::new(MARGIN, 692.0, pw, 56.0);
-    r.round_rect(pill, RADIUS, FOCUS);
-    art::play(r, pill.x + 32.0, pill.y + pill.h / 2.0, 9.5, INK);
-    r.text(action, pill.x + 54.0, pill.y + 36.0, 21.0, Face::SemiBold, INK);
+    r.round_rect(HOME_ACTION, RADIUS, FOCUS);
+    if play {
+        art::play(r, HOME_ACTION.x + 32.0, HOME_ACTION.y + HOME_ACTION.h / 2.0, 9.5, INK);
+    }
+    let label_x = HOME_ACTION.x + HOME_ACTION.w / 2.0 + if play { 8.0 } else { 0.0 };
+    r.text_center(action, label_x, HOME_ACTION.y + 36.0, 21.0, Face::SemiBold, INK);
 
-    // The shelf.
-    r.text("Tu consola", MARGIN, 838.0, TYPE_SECTION, Face::CondSemiBold, TEXT);
     let t = (Instant::now().saturating_duration_since(app.home_anim).as_secs_f32() / 0.16).clamp(0.0, 1.0);
     let k = ease_out(t);
-    for i in 0..3 {
+    for (i, title) in HOME_TILES.iter().enumerate() {
         let base = tile_rect(i);
         let scale = if i == app.home_focus {
             1.0 + 0.08 * k
@@ -277,13 +259,17 @@ fn home(app: &App, r: &mut Renderer, frame: Option<&Frame>) {
         let rad = RADIUS * scale;
         match i {
             0 => {
+                r.round_rect(rect, rad, SURFACE_HI);
+                art::play(r, rect.x + rect.w / 2.0, rect.y + rect.h * 0.42, 23.0 * scale, TEXT);
+            }
+            1 => {
                 r.image(Img::Poster, rect, true);
                 r.gradient_v(
                     DRect::new(rect.x, rect.y + rect.h * 0.42, rect.w, rect.h * 0.58),
                     &[(0.0, rgba(0x05070A, 0)), (1.0, rgba(0x05070A, 228))],
                 );
             }
-            1 => {
+            2 => {
                 r.round_rect(rect, rad, SURFACE_HI);
                 art::gear(r, rect.x + rect.w / 2.0, rect.y + rect.h * 0.42, 25.0 * scale, TEXT_2);
             }
@@ -294,11 +280,9 @@ fn home(app: &App, r: &mut Renderer, frame: Option<&Frame>) {
         }
         if i == app.home_focus {
             r.round_stroke(rect, rad, 2.5, FOCUS);
-        } else {
-            r.round_stroke(rect, rad, 1.0, rgba(0xFFFFFF, 55));
         }
         r.text(
-            TILES[i],
+            title,
             rect.x + 14.0 * scale,
             rect.y + rect.h - 14.0 * scale,
             15.0 * scale,
@@ -306,7 +290,6 @@ fn home(app: &App, r: &mut Renderer, frame: Option<&Frame>) {
             TEXT,
         );
     }
-    let _ = &app.settings;
 }
 
 fn home_hints(app: &App, r: &mut Renderer) {
@@ -325,10 +308,8 @@ fn home_hints(app: &App, r: &mut Renderer) {
             ("I", "Información"),
         ],
     );
-    hints(r, &h, DESIGN_H - 44.0);
+    hints(r, h, DESIGN_H - 44.0);
 }
-
-// ---- Settings (Ajustes) -----------------------------------------------------
 
 const RAIL_X: f32 = 64.0;
 const RAIL_Y0: f32 = 244.0;
@@ -341,7 +322,7 @@ fn rail_rect(i: usize) -> DRect {
 }
 
 fn account_button() -> DRect {
-    DRect::new(PX, 548.0, 320.0, 58.0)
+    DRect::new(PX, 420.0, 320.0, 58.0)
 }
 
 fn volume_bar() -> DRect {
@@ -356,18 +337,16 @@ fn settings_row_rect(app: &App, idx: usize) -> Option<DRect> {
     match (app.settings_tab, idx) {
         (0, 0) => Some(account_button()),
         (2, 0) => Some(DRect::new(PX - 16.0, 412.0, 732.0, 54.0)),
-        (3, 0..=3) => Some(control_row(idx)),
+        (3, 0..=2) => Some(control_row(idx)),
         _ => None,
     }
 }
 
 fn settings(app: &App, r: &mut Renderer) {
     r.clear(BG);
-    r.glow(120.0, 40.0, 900.0, rgba(0x2F6BFF, 18));
     top_bar(app, r);
     r.text("Ajustes", MARGIN - 2.0, 186.0, TYPE_TITLE, Face::CondBold, TEXT);
 
-    // The rail.
     for (i, tab) in SETTINGS_TABS.iter().enumerate() {
         let y = RAIL_Y0 + i as f32 * RAIL_STEP;
         let f = i == app.settings_tab;
@@ -385,9 +364,7 @@ fn settings(app: &App, r: &mut Renderer) {
         );
     }
 
-    // The content panel.
     r.round_rect(PANEL, RADIUS, SURFACE);
-    r.round_stroke(PANEL, RADIUS, 1.0, rgba(0xFFFFFF, 26));
     let tab = SETTINGS_TABS[app.settings_tab.min(SETTINGS_TABS.len() - 1)];
     r.text(tab, PX, 212.0, 38.0, Face::CondSemiBold, TEXT);
     r.rect(DRect::new(PX, 238.0, PANEL.x + PANEL.w - PX - 56.0, 1.0), rgba(0xFFFFFF, 26));
@@ -395,75 +372,39 @@ fn settings(app: &App, r: &mut Renderer) {
     let row_focus = app.focus_row();
     match app.settings_tab {
         0 => {
-            // Avatar: the hexagon mark inside a glass circle.
-            let (acx, acy) = (PX + 60.0, 332.0);
-            r.circle(acx, acy, 60.0, rgba(0xFFFFFF, 18));
-            r.circle_stroke(acx, acy, 60.0, 1.5, rgba(0xFFFFFF, 40));
-            r.image(Img::Mark, DRect::new(acx - 38.0, acy - 38.0, 76.0, 75.6), false);
-            let nx = PX + 148.0;
-            r.text(&app.settings.username, nx, 330.0, 54.0, Face::CondBold, TEXT);
-            let chip = "Cuenta local";
-            let cw = r.measure(chip, 13.5, Face::SemiBold) + 28.0;
-            r.round_rect(DRect::new(nx, 350.0, cw, 30.0), RADIUS, rgba(0xFFFFFF, 26));
-            r.text(chip, nx + 14.0, 370.5, 13.5, Face::SemiBold, TEXT);
-            r.paragraph(
-                "Tu cuenta vive en esta consola: no necesitas iniciar sesión con Microsoft. Los servidores en modo offline te reconocen por este nombre y por su UUID de jugador.",
-                PX,
-                452.0,
-                620.0,
-                19.0,
-                Face::Regular,
-                TEXT_2,
-                30.0,
-            );
+            r.text(&app.settings.username, PX, 330.0, 54.0, Face::CondBold, TEXT);
+            r.text("Cuenta local", PX, 370.0, 19.0, Face::Medium, TEXT_2);
             pill(r, account_button(), "Cambiar nombre", row_focus == Some(0), false);
-            // Facts at the right.
             let fx = PANEL.x + 740.0;
-            fact(r, fx, 292.0, "ID DE JUGADOR", &offline_uuid(&app.settings.username));
+            fact(r, fx, 292.0, "UUID sin autenticación", &offline_uuid(&app.settings.username));
             fact(
                 r,
                 fx,
                 378.0,
-                "ALMACENADO EN",
+                "Archivo de ajustes",
                 &crate::settings::Settings::path().display().to_string(),
             );
-            fact(r, fx, 464.0, "INICIO DE SESIÓN", "No requiere");
         }
         1 => {
-            let (w, h) = app.screen_size;
+            let (w, h) = (r.w, r.h);
             r.text("Resolución", PX, 296.0, 19.0, Face::Medium, TEXT_2);
-            r.text(&format!("{w} × {h}"), PX - 2.0, 386.0, 76.0, Face::CondBold, TEXT);
+            r.text(&format!("{w} x {h}"), PX - 2.0, 386.0, 76.0, Face::CondBold, TEXT);
             fact(
                 r,
                 PX,
                 446.0,
-                "ESCALA DE LA INTERFAZ",
-                &format!("{:.0} %", h as f32 / 10.8),
+                "Escala de la interfaz",
+                &format!("{:.0} %", r.scale * 100.0),
             );
-            fact(
-                r,
-                PX,
-                532.0,
-                "RELACIÓN DE ASPECTO",
-                if (w as f32 / h as f32 - 16.0 / 9.0).abs() < 0.01 {
-                    "16:9"
-                } else {
-                    "Adaptada"
-                },
-            );
-            r.paragraph(
-                "GTC se ajusta sola a la pantalla: la misma composición se ve igual en un televisor 720p que en un monitor 4K.",
-                PX,
-                650.0,
-                700.0,
-                19.0,
-                Face::Regular,
-                TEXT_2,
-                30.0,
-            );
+            let (mut divisor, mut remainder) = (w, h);
+            while remainder != 0 {
+                (divisor, remainder) = (remainder, divisor % remainder);
+            }
+            let aspect = format!("{}:{}", w / divisor, h / divisor);
+            fact(r, PX, 532.0, "Relación de aspecto", &aspect);
         }
         2 => {
-            r.text("Volumen general", PX, 302.0, 19.0, Face::Medium, TEXT_2);
+            r.text("Volumen configurado", PX, 302.0, 19.0, Face::Medium, TEXT_2);
             r.text(&format!("{} %", app.settings.volume), PX - 2.0, 398.0, 84.0, Face::CondBold, TEXT);
             let bar = volume_bar();
             let t = app.settings.volume as f32 / 100.0;
@@ -474,16 +415,6 @@ fn settings(app: &App, r: &mut Renderer) {
                 r.circle_stroke(bar.x + bar.w * t, bar.y + 3.0, 18.0, 2.0, rgba(0xFFFFFF, 130));
                 r.text("-   +", bar.x + bar.w + 30.0, bar.y + 8.0, 16.0, Face::Medium, TEXT_2);
             }
-            r.paragraph(
-                "El sonido del sistema y del juego. El volumen se guarda en tu cuenta local.",
-                PX,
-                530.0,
-                700.0,
-                19.0,
-                Face::Regular,
-                TEXT_2,
-                30.0,
-            );
         }
         3 => {
             let statuses = [
@@ -493,7 +424,7 @@ fn settings(app: &App, r: &mut Renderer) {
                     "Mando conectado",
                     app.pad
                         .clone()
-                        .unwrap_or_else(|| "Ninguno (teclado y ratón)".to_owned()),
+                        .unwrap_or_else(|| "Ninguno".to_owned()),
                 ),
             ];
             for (i, (label, value)) in statuses.iter().enumerate() {
@@ -508,28 +439,10 @@ fn settings(app: &App, r: &mut Renderer) {
                 r.rect(DRect::new(rr.x, rr.y + 76.0, rr.w, 1.0), rgba(0xFFFFFF, 22));
             }
 
-            let f = row_focus == Some(3);
-            let rv = control_row(3);
-            if f {
-                r.round_rect(rv, RADIUS, rgba(0xFFFFFF, 16));
-                r.round_stroke(rv, RADIUS, 2.0, FOCUS);
-            }
-            r.text("Vibración", rv.x + 24.0, rv.y + 44.0, 22.0, Face::Medium, TEXT);
-            r.text_right(
-                if app.settings.vibration { "Activada" } else { "Desactivada" },
-                rv.x + rv.w - 104.0,
-                rv.y + 44.0,
-                18.0,
-                Face::Medium,
-                TEXT_2,
-            );
-            art::toggle(r, rv.x + rv.w - 84.0, rv.y + 36.0, app.settings.vibration);
-            r.rect(DRect::new(rv.x, rv.y + 76.0, rv.w, 1.0), rgba(0xFFFFFF, 22));
-
             r.paragraph(
-                "Modo automático: PC por defecto y Consola en cuanto se conecta un mando. Mando: cruceta o stick izquierdo para moverte, A o Start para aceptar, B o Select para volver, Y información, X favorito y LB/RB para cambiar de pestaña. Teclado: flechas, Enter, Esc, I, F y Q/E. Ratón: apuntar y hacer clic.",
+                "Conectar un mando activa el modo Consola. Al desconectarlo se vuelve al modo PC.",
                 PX,
-                632.0,
+                590.0,
                 1180.0,
                 18.0,
                 Face::Regular,
@@ -538,40 +451,29 @@ fn settings(app: &App, r: &mut Renderer) {
             );
         }
         4 => {
-            r.text("Red", PX, 296.0, 19.0, Face::Medium, TEXT_2);
-            let mut y = 360.0;
-            for (name, mac) in interfaces() {
-                r.text(&name, PX, y, 24.0, Face::SemiBold, TEXT);
-                r.text(&mac, PX + 360.0, y, 18.0, Face::Regular, TEXT_2);
-                r.rect(DRect::new(PX, y + 22.0, 1180.0, 1.0), rgba(0xFFFFFF, 22));
-                y += 64.0;
+            r.text("Interfaz / estado", PX, 296.0, 19.0, Face::Medium, TEXT_2);
+            r.text("MAC", PX + 360.0, 296.0, 19.0, Face::Medium, TEXT_2);
+            match interfaces() {
+                Ok(entries) if entries.is_empty() => {
+                    r.text("Sin interfaces", PX, 360.0, 20.0, Face::Regular, TEXT);
+                }
+                Ok(entries) => {
+                    for (i, (name, mac)) in entries.iter().enumerate() {
+                        let y = 360.0 + i as f32 * 56.0;
+                        r.text(name, PX, y, 24.0, Face::SemiBold, TEXT);
+                        r.text(mac, PX + 360.0, y, 18.0, Face::Regular, TEXT_2);
+                    }
+                }
+                Err(_) => {
+                    r.text("Interfaces no disponibles", PX, 360.0, 20.0, Face::Regular, TEXT);
+                }
             }
-            r.paragraph(
-                "GTC configura la red al arrancar por DHCP, en cable o Wi-Fi.",
-                PX,
-                y + 24.0,
-                700.0,
-                19.0,
-                Face::Regular,
-                TEXT_2,
-                30.0,
-            );
         }
         _ => {
-            r.image(Img::Full, DRect::new(PX, 280.0, 380.0, 110.0), false);
-            r.text("GTC 1.0", PX - 2.0, 476.0, 76.0, Face::CondBold, TEXT);
-            r.text(
-                "Una consola para PC: enciendes y juegas.",
-                PX,
-                518.0,
-                20.0,
-                Face::Medium,
-                TEXT_2,
-            );
-            fact(r, PX, 600.0, "SISTEMA", "GTC 1.0 «Aurora»");
-            fact(r, PX, 686.0, "NÚCLEO", "Linux 7.4.0-gtc");
-            fact(r, PX + 520.0, 600.0, "JUEGO INCLUIDO", "Minecraft 26.4.1");
-            fact(r, PX + 520.0, 686.0, "CUENTA", "Local, sin inicio de sesión");
+            let kernel = std::fs::read_to_string("/proc/sys/kernel/osrelease");
+            fact(r, PX, 296.0, "Sistema", "GTC 1.0");
+            fact(r, PX, 382.0, "Kernel Linux", kernel.as_deref().unwrap_or("N/D").trim());
+            fact(r, PX, 468.0, "Juego incluido", "Minecraft 26.4.1");
         }
     }
 }
@@ -592,7 +494,7 @@ fn pill(r: &mut Renderer, box_: DRect, label: &str, focused: bool, primary: bool
 }
 
 fn fact(r: &mut Renderer, x: f32, y: f32, label: &str, value: &str) {
-    r.text_tracked(label, x, y, 12.5, Face::SemiBold, TEXT_2, 1.4);
+    r.text(label, x, y, 16.0, Face::Medium, TEXT_2);
     r.text(value, x, y + 32.0, 18.0, Face::Medium, TEXT);
 }
 
@@ -614,18 +516,16 @@ fn settings_hints(app: &App, r: &mut Renderer) {
             ("Q/E", "Pestañas"),
         ],
     );
-    hints(r, &h, DESIGN_H - 44.0);
+    hints(r, h, DESIGN_H - 44.0);
 }
 
-// ---- On-screen keyboard -----------------------------------------------------
-
-fn keyboard(kb: &crate::app::Keyboard, r: &mut Renderer) {
+fn keyboard(app: &App, kb: &crate::app::Keyboard, r: &mut Renderer) {
     let panel = DRect::new(560.0, 536.0, 800.0, 544.0);
     r.round_rect(panel, RADIUS, rgb(0x0E1118));
     r.round_stroke(panel, RADIUS, 1.0, rgba(0xFFFFFF, 40));
 
     let (key, gap) = (58.0f32, 8.0f32);
-    let panel_w = 10.0 * key + 9.0 * gap; // 652
+    let panel_w = 10.0 * key + 9.0 * gap;
     let x0 = (DESIGN_W - panel_w) / 2.0;
     let field = DRect::new(x0, 594.0, panel_w, 58.0);
     r.text("Nombre de usuario", x0, 578.0, 14.0, Face::Medium, TEXT_2);
@@ -673,34 +573,28 @@ fn keyboard(kb: &crate::app::Keyboard, r: &mut Renderer) {
                 Face::SemiBold,
                 fg,
             );
-            let _ = KB_SPECIALS;
         }
     }
 
-    // Hints inside the bottom of the panel.
-    let items: Vec<(&str, &str)> = if true {
-        [
+    let items = pad_hints(
+        app,
+        &[
             ("A", "Escribir"),
             ("B", "Borrar"),
             ("Y", "Espacio"),
             ("X", "Mayús"),
+        ],
+        &[
+            ("Flechas", "Navegar"),
+            ("Backspace", "Borrar"),
             ("Enter", "Aceptar"),
-        ]
-        .to_vec()
-    } else {
-        Vec::new()
-    };
-    hints(r, &items, 1024.0);
+            ("Esc", "Cancelar"),
+        ],
+    );
+    hints(r, items, 1024.0);
 }
 
-// ---- Energy (Energía) -------------------------------------------------------
-
 const ENERGY_LABELS: [&str; 3] = ["Suspender", "Reiniciar", "Apagar"];
-const ENERGY_SUBS: [&str; 3] = [
-    "Deja la consola en reposo",
-    "Reinicia el equipo",
-    "Apaga la consola por completo",
-];
 
 fn energy_card(i: usize) -> DRect {
     DRect::new(MARGIN + i as f32 * (420.0 + 32.0), 372.0, 420.0, 312.0)
@@ -708,28 +602,16 @@ fn energy_card(i: usize) -> DRect {
 
 fn energy(app: &App, r: &mut Renderer) {
     r.clear(BG);
-    r.glow(1600.0, 900.0, 900.0, rgba(0x2F6BFF, 16));
     top_bar(app, r);
     r.text("Energía", MARGIN - 2.0, 186.0, TYPE_TITLE, Face::CondBold, TEXT);
-    r.text(
-        "Deja la consola lista o apácala.",
-        MARGIN,
-        228.0,
-        19.0,
-        Face::Medium,
-        TEXT_2,
-    );
     for i in 0..3 {
         let f = i == app.energy_focus;
         let rect = if f { energy_card(i).scaled(1.03) } else { energy_card(i) };
         let rad = RADIUS;
         r.round_rect(rect, rad, if f { SURFACE_HI } else { SURFACE });
-        r.round_stroke(
-            rect,
-            rad,
-            if f { 2.5 } else { 1.0 },
-            if f { FOCUS } else { rgba(0xFFFFFF, 28) },
-        );
+        if f {
+            r.round_stroke(rect, rad, 2.5, FOCUS);
+        }
         let ic = if f { FOCUS } else { TEXT_2 };
         let (cx, cy) = (rect.x + rect.w / 2.0, rect.y + 116.0);
         match i {
@@ -738,7 +620,6 @@ fn energy(app: &App, r: &mut Renderer) {
             _ => art::power(r, cx, cy, 34.0, ic),
         }
         r.text_center(ENERGY_LABELS[i], cx, rect.y + 212.0, 36.0, Face::CondSemiBold, TEXT);
-        r.text_center(ENERGY_SUBS[i], cx, rect.y + 246.0, 15.0, Face::Regular, TEXT_2);
     }
 }
 
@@ -748,77 +629,32 @@ fn energy_hints(app: &App, r: &mut Renderer) {
         &[("A", "Elegir"), ("Cruceta", "Navegar"), ("B", "Volver"), ("LB/RB", "Pestañas")],
         &[("Enter", "Elegir"), ("Flechas", "Navegar"), ("Esc", "Volver"), ("Q/E", "Pestañas")],
     );
-    hints(r, &h, DESIGN_H - 44.0);
+    hints(r, h, DESIGN_H - 44.0);
 }
 
-// ---- Launching --------------------------------------------------------------
-
-fn launching(r: &mut Renderer) {
-    r.image(Img::Mark, DRect::new(960.0 - 61.0, 338.0, 122.0, 121.5), false);
-    let t = Instant::now().elapsed().as_secs_f32();
-    // A rotating arc around the mark: motion without noise.
-    let a = (t * 300.0) % 360.0;
-    r.arc(960.0, 399.0, 92.0, a, a + 110.0, 3.0, TEXT_2);
-    r.text_center("Iniciando Minecraft", 960.0, 578.0, 46.0, Face::CondSemiBold, TEXT);
-    r.text_center(
-        "GTC está preparando la sesión de juego…",
-        960.0,
-        614.0,
-        17.0,
-        Face::Regular,
-        TEXT_2,
-    );
-    let w = 360.0;
-    let bar = DRect::new(960.0 - w / 2.0, 660.0, w, 3.0);
-    r.round_rect(bar, 1.5, rgba(0xFFFFFF, 40));
-    let pulse = 0.5 + 0.5 * (t * 2.6).sin();
-    let bw = 110.0 + 40.0 * pulse;
-    let bx = bar.x + (w - bw) * (0.5 + 0.5 * (t * 0.9).sin());
-    r.round_rect(DRect::new(bx, bar.y, bw, 3.0), 1.5, FOCUS);
-}
-
-// ---- Installer --------------------------------------------------------------
-
-fn installer_backdrop(r: &mut Renderer) {
+fn launching(r: &mut Renderer, game: Game) {
     r.clear(BG);
-    r.glow(960.0, 60.0, 980.0, rgba(0x2F6BFF, 30));
-    r.image(Img::Full, DRect::new(MARGIN, 28.0, 124.0, 36.0), false);
-}
-
-fn installer_hints(items: &[(&str, &str)], r: &mut Renderer) {
-    hints(r, items, DESIGN_H - 44.0);
+    r.text_center(&format!("Iniciando {}", game.title()), 960.0, 556.0, 46.0, Face::CondSemiBold, TEXT);
 }
 
 fn installer_screen(app: &App, inst: &Installer, r: &mut Renderer) {
-    installer_backdrop(r);
+    r.clear(BG);
+    r.image(Img::Full, DRect::new(MARGIN, 28.0, 124.0, 36.0), false);
     match &inst.state {
         InstState::Intro => {
-            r.image(Img::Mark, DRect::new(960.0 - 48.0, 92.0, 96.0, 95.5), false);
-            r.text_center("Instala GTC", 960.0, 282.0, 86.0, Face::CondBold, TEXT);
-            r.text_center(
-                "Tu consola, instalada en el disco en unos minutos.",
-                960.0,
-                326.0,
-                20.0,
-                Face::Regular,
-                TEXT_2,
-            );
+            r.text_center("Instalar GTC", 960.0, 312.0, TYPE_TITLE, Face::CondBold, TEXT);
 
-            // Target disk card.
             let card = DRect::new(540.0, 392.0, 840.0, 196.0);
             r.round_rect(card, RADIUS, if inst.focus == 0 { SURFACE_HI } else { SURFACE });
-            r.round_stroke(
-                card,
-                RADIUS,
-                if inst.focus == 0 { 2.5 } else { 1.0 },
-                if inst.focus == 0 { FOCUS } else { rgba(0xFFFFFF, 30) },
-            );
-            r.text_tracked("DESTINO", 584.0, 438.0, 12.5, Face::SemiBold, TEXT_2, 1.6);
+            if inst.focus == 0 {
+                r.round_stroke(card, RADIUS, 2.5, FOCUS);
+            }
+            r.text("Disco de destino", 584.0, 438.0, 16.0, Face::Medium, TEXT_2);
             match inst.disk() {
                 Some(d) => {
                     r.text(&d.dev, 584.0, 504.0, 42.0, Face::CondSemiBold, TEXT);
                     r.text(
-                        &format!("{:.1} GB · {}", d.size_gb, d.model),
+                        &format!("{:.1} GB  {}", d.size_gb, d.model),
                         584.0,
                         546.0,
                         17.0,
@@ -853,21 +689,23 @@ fn installer_screen(app: &App, inst: &Installer, r: &mut Renderer) {
             }
 
             r.text_center(
-                "Se borrará todo el contenido del disco de destino.",
+                "Se borrarán todos los datos del disco de destino.",
                 960.0,
                 648.0,
-                17.0,
+                22.0,
                 Face::Medium,
                 ERROR,
             );
 
             let (b1, b2) = installer::intro_buttons();
             let has_disk = !inst.disks.is_empty();
-            if has_disk {
-                pill(r, DRect::new(b1.0, b1.1, b1.2, b1.3), "Instalar ahora", inst.focus == 1, true);
-            } else {
-                pill(r, DRect::new(b1.0, b1.1, b1.2, b1.3), "Instalar ahora", false, false);
-            }
+            pill(
+                r,
+                DRect::new(b1.0, b1.1, b1.2, b1.3),
+                "Instalar",
+                has_disk && inst.focus == 1,
+                has_disk,
+            );
             pill(r, DRect::new(b2.0, b2.1, b2.2, b2.3), "Apagar", inst.focus == 2, false);
             let h = pad_hints(
                 app,
@@ -884,70 +722,29 @@ fn installer_screen(app: &App, inst: &Installer, r: &mut Renderer) {
                     ("Esc", "Apagar"),
                 ],
             );
-            installer_hints(&h, r);
+            hints(r, h, DESIGN_H - 44.0);
         }
         InstState::Running => {
-            r.image(Img::Mark, DRect::new(960.0 - 55.0, 168.0, 110.0, 109.5), false);
-            let t = inst.anim.elapsed().as_secs_f32();
-            let a = (t * 300.0) % 360.0;
-            r.arc(960.0, 223.0, 82.0, a, a + 100.0, 3.0, TEXT_2);
-            r.text_center("Instalando GTC", 960.0, 412.0, 74.0, Face::CondBold, TEXT);
-            let step = if inst.step.is_empty() {
-                "Preparando la instalación…"
-            } else {
-                &inst.step
-            };
-            r.text_center(step, 960.0, 462.0, 20.0, Face::Medium, TEXT_2);
-
-            let bar = DRect::new(600.0, 506.0, 720.0, 6.0);
-            let p = inst.progress.clamp(0.0, 1.0);
-            r.round_rect(bar, 3.0, rgba(0xFFFFFF, 40));
-            if p > 0.0 {
-                r.round_rect(DRect::new(bar.x, bar.y, bar.w * p, 6.0), 3.0, FOCUS);
-            }
-            r.text_right(
-                &format!("{:.0} %", p * 100.0),
-                1320.0,
-                540.0,
-                17.0,
-                Face::SemiBold,
-                TEXT,
-            );
+            r.text_center("Instalando GTC", 960.0, 468.0, TYPE_TITLE, Face::CondBold, TEXT);
+            r.text_center(&inst.step, 960.0, 522.0, 24.0, Face::Medium, TEXT);
             r.text_center(
-                "No apagues el equipo durante la instalación.",
+                "No apagues el equipo.",
                 960.0,
                 596.0,
-                15.0,
-                Face::Regular,
-                TEXT_2,
-            );
-            r.text_center(
-                "Se creará la partición EFI, se copiará el sistema y se instalará el arranque UEFI.",
-                960.0,
-                994.0,
-                15.0,
-                Face::Regular,
-                TEXT_3,
-            );
-        }
-        InstState::Done => {
-            r.image(Img::Mark, DRect::new(960.0 - 62.0, 156.0, 124.0, 123.4), false);
-            r.text_center("GTC está instalado", 960.0, 430.0, 82.0, Face::CondBold, TEXT);
-            r.text_center(
-                "Quita el medio de instalación y reinicia para usar tu consola.",
-                960.0,
-                478.0,
                 20.0,
                 Face::Regular,
                 TEXT_2,
             );
+        }
+        InstState::Done => {
+            r.text_center("GTC instalado", 960.0, 468.0, TYPE_TITLE, Face::CondBold, TEXT);
             r.text_center(
-                "Tu cuenta local y los ajustes se conservan en el disco.",
+                "Retira el medio de instalación y reinicia.",
                 960.0,
-                512.0,
-                16.0,
+                522.0,
+                20.0,
                 Face::Regular,
-                TEXT_3,
+                TEXT_2,
             );
             let (b1, b2) = installer::done_buttons();
             pill(r, DRect::new(b1.0, b1.1, b1.2, b1.3), "Reiniciar", inst.focus == 0, true);
@@ -957,20 +754,11 @@ fn installer_screen(app: &App, inst: &Installer, r: &mut Renderer) {
                 &[("A", "Elegir"), ("Cruceta", "Navegar"), ("B", "Apagar")],
                 &[("Enter", "Elegir"), ("Flechas", "Navegar"), ("Esc", "Apagar")],
             );
-            installer_hints(&h, r);
+            hints(r, h, DESIGN_H - 44.0);
         }
         InstState::Failed(msg) => {
-            r.image(Img::Mark, DRect::new(960.0 - 44.0, 150.0, 88.0, 87.6), false);
-            r.text_center("No se pudo instalar", 960.0, 344.0, 76.0, Face::CondBold, ERROR);
-            let y = r.paragraph(msg, 460.0, 408.0, 1000.0, 19.0, Face::Regular, TEXT_2, 30.0);
-            r.text(
-                "Comprueba que el disco no esté en uso y vuelve a intentarlo.",
-                460.0,
-                y + 14.0,
-                16.0,
-                Face::Regular,
-                TEXT_3,
-            );
+            r.text_center("Error de instalación", 960.0, 410.0, TYPE_TITLE, Face::CondBold, ERROR);
+            r.paragraph(msg, 460.0, 478.0, 1000.0, 22.0, Face::Regular, TEXT, 32.0);
             let (b1, b2) = installer::failed_buttons();
             pill(r, DRect::new(b1.0, b1.1, b1.2, b1.3), "Reintentar", inst.focus == 0, true);
             pill(r, DRect::new(b2.0, b2.1, b2.2, b2.3), "Apagar", inst.focus == 1, false);
@@ -979,13 +767,10 @@ fn installer_screen(app: &App, inst: &Installer, r: &mut Renderer) {
                 &[("A", "Elegir"), ("Cruceta", "Navegar"), ("B", "Volver")],
                 &[("Enter", "Elegir"), ("Flechas", "Navegar"), ("Esc", "Volver")],
             );
-            installer_hints(&h, r);
+            hints(r, h, DESIGN_H - 44.0);
         }
     }
-    let _ = app;
 }
-
-// ---- Mouse: hover and click -------------------------------------------------
 
 /// Moves the focus to whatever is under the pointer. Returns true if it moved.
 pub fn hover(app: &mut App, x: f32, y: f32) -> bool {
@@ -994,7 +779,7 @@ pub fn hover(app: &mut App, x: f32, y: f32) -> bool {
     }
     match &app.screen {
         Screen::Home => {
-            for i in 0..3 {
+            for i in 0..HOME_TILES.len() {
                 if tile_rect(i).scaled(1.08).contains(x, y) {
                     if app.home_focus != i {
                         app.focus_tile(i);
@@ -1097,7 +882,14 @@ pub fn hit(app: &mut App, x: f32, y: f32) -> bool {
     }
     // Header buttons of the content panel are selected by the hover pass first.
     match &app.screen {
-        Screen::Home => (0..3).any(|i| tile_rect(i).scaled(1.08).contains(x, y)),
+        Screen::Home => {
+            if let Some(i) = (0..HOME_TILES.len()).find(|&i| tile_rect(i).scaled(1.08).contains(x, y)) {
+                app.focus_tile(i);
+                true
+            } else {
+                HOME_ACTION.contains(x, y)
+            }
+        }
         Screen::Energy => (0..3).any(|i| energy_card(i).scaled(1.03).contains(x, y)),
         Screen::Settings => {
             for i in 0..SETTINGS_TABS.len() {
@@ -1141,8 +933,6 @@ pub fn hit(app: &mut App, x: f32, y: f32) -> bool {
         _ => false,
     }
 }
-
-// ---- Data helpers -----------------------------------------------------------
 
 /// Vanilla's offline UUID for a name, shown so the account is legible.
 fn offline_uuid(name: &str) -> String {
@@ -1201,32 +991,48 @@ fn md5(input: &[u8]) -> [u8; 16] {
     out
 }
 
-fn interfaces() -> Vec<(String, String)> {
+fn interfaces() -> std::io::Result<Vec<(String, String)>> {
+    let read_field = |path| {
+        std::fs::read_to_string(path)
+            .map(|s| s.trim().to_owned())
+            .ok()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "N/D".into())
+    };
     let mut out = Vec::new();
-    if let Ok(entries) = std::fs::read_dir("/sys/class/net") {
-        for e in entries.flatten() {
-            let name = e.file_name().to_string_lossy().to_string();
-            if name == "lo" {
-                continue;
-            }
-            let mac = std::fs::read_to_string(e.path().join("address"))
-                .map(|s| s.trim().to_owned())
-                .unwrap_or_default();
-            let state = std::fs::read_to_string(e.path().join("operstate"))
-                .map(|s| s.trim().to_owned())
-                .unwrap_or_default();
-            out.push((format!("{name}  ·  {state}"), mac));
+    for entry in std::fs::read_dir("/sys/class/net")? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if name == "lo" {
+            continue;
         }
+        let mac = read_field(entry.path().join("address"));
+        let state = read_field(entry.path().join("operstate"));
+        out.push((format!("{}  {state}", name.to_string_lossy()), mac));
     }
-    if out.is_empty() {
-        out.push(("Sin interfaces".into(), "—".into()));
-    }
-    out
+    out.sort_unstable();
+    Ok(out)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn installer_draws_the_mouse_cursor_in_pc_mode() {
+        let mut app = App::new(crate::settings::Settings::default());
+        app.installer = Some(Installer::demo(InstState::Intro, ""));
+        app.mouse = (DESIGN_W / 2.0, DESIGN_H / 2.0);
+        let mut renderer = Renderer::new(960, 540);
+
+        app.has_mouse = false;
+        draw(&app, &mut renderer, None);
+        let without_cursor = renderer.pm.data().to_vec();
+
+        app.has_mouse = true;
+        draw(&app, &mut renderer, None);
+        assert_ne!(renderer.pm.data(), without_cursor.as_slice());
+    }
 
     #[test]
     fn offline_uuid_is_stable_and_v3() {
@@ -1243,6 +1049,17 @@ mod tests {
         let b = tile_rect(1);
         assert!((b.x - (a.x + a.w + 20.0)).abs() < 0.01);
         assert!((tile_rect(2).x - (b.x + b.w + 20.0)).abs() < 0.01);
-        assert!(tile_rect(2).x + tile_rect(2).w < DESIGN_W - MARGIN);
+        let last = tile_rect(HOME_TILES.len() - 1);
+        assert!(last.x + last.w < DESIGN_W - MARGIN);
+    }
+
+    #[test]
+    fn home_click_uses_the_tile_under_the_pointer_or_the_current_action() {
+        let mut app = App::new(crate::settings::Settings::default());
+        let minecraft = tile_rect(1);
+        assert!(hit(&mut app, minecraft.x + 10.0, minecraft.y + 10.0));
+        assert_eq!(app.home_game(), Some(Game::Minecraft));
+        assert!(hit(&mut app, HOME_ACTION.x + 10.0, HOME_ACTION.y + 10.0));
+        assert_eq!(app.home_game(), Some(Game::Minecraft));
     }
 }

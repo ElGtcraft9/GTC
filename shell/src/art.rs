@@ -1,5 +1,4 @@
-//! Vector icons for GTC. They are quiet, single-colour glyphs; the logo itself
-//! is the PNG mark in `draw::Renderer::image`.
+//! Vector icons for the GTC shell.
 
 use crate::draw::Renderer;
 use crate::theme::*;
@@ -91,16 +90,4 @@ pub fn chevron(r: &mut Renderer, cx: f32, cy: f32, size: f32, right: bool, c: Rg
     let w = size * 0.26;
     r.line(cx - d * size * 0.35, cy - size * 0.7, cx + d * size * 0.35, cy, w, c);
     r.line(cx + d * size * 0.35, cy, cx - d * size * 0.35, cy + size * 0.7, w, c);
-}
-
-/// A pill-shaped toggle. `on` fills the track white and puts the knob right.
-pub fn toggle(r: &mut Renderer, x: f32, cy: f32, on: bool) {
-    let (w, h) = (52.0, 28.0);
-    if on {
-        r.round_rect(crate::draw::DRect::new(x, cy - h / 2.0, w, h), h / 2.0, FOCUS);
-        r.circle(x + w - h / 2.0, cy, h / 2.0 - 4.0, INK);
-    } else {
-        r.round_rect(crate::draw::DRect::new(x, cy - h / 2.0, w, h), h / 2.0, CRYSTAL);
-        r.circle_stroke(x + h / 2.0, cy, h / 2.0 - 6.0, 2.0, TEXT_2);
-    }
 }

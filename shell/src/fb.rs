@@ -92,6 +92,13 @@ impl Fb {
                 libc::close(fd);
                 return None;
             }
+            if !matches!(var.bits_per_pixel, 16 | 32)
+                || var.xres as usize * (var.bits_per_pixel as usize / 8) > fix.line_length as usize
+                || var.yres > var.yres_virtual
+            {
+                libc::close(fd);
+                return None;
+            }
             let len = fix.line_length as usize * var.yres_virtual as usize;
             let map = libc::mmap(
                 std::ptr::null_mut(),
@@ -137,10 +144,11 @@ impl Fb {
             return;
         }
         let stride = self.line as usize;
+        let row_bytes = self.w as usize * (self.bpp as usize / 8);
         for y in 0..self.h as usize {
             let src = &rgba[y * self.w as usize * 4..(y + 1) * self.w as usize * 4];
             let dst = unsafe {
-                std::slice::from_raw_parts_mut(self.map.add(y * stride), self.w as usize * 4)
+                std::slice::from_raw_parts_mut(self.map.add(y * stride), row_bytes)
             };
             match self.bpp {
                 32 => {

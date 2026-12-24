@@ -1,0 +1,24 @@
+#!/bin/bash
+set -euo pipefail
+
+export XDG_RUNTIME_DIR=/run/gtc
+export XDG_DATA_HOME=/var/lib/pvz
+export LIBSEAT_BACKEND=seatd
+export WLR_RENDERER=pixman
+export WLR_RENDERER_ALLOW_SOFTWARE=1
+export SDL_VIDEODRIVER=wayland
+export XCURSOR_THEME=Adwaita
+export PVZ_FPS=60
+
+assets=/usr/share/gtc/pvz
+runtime=$XDG_RUNTIME_DIR/pvz
+mkdir -p "$runtime" "$XDG_DATA_HOME" /var/log/gtc
+chmod 700 "$XDG_RUNTIME_DIR"
+for entry in main.pak libbass.so compiled data images ogg particles properties reanim sounds; do
+    if [ -e "$assets/$entry" ]; then
+        ln -sfnT "$assets/$entry" "$runtime/$entry"
+    fi
+done
+cd "$runtime"
+exec > /var/log/gtc/pvz.log 2>&1
+exec cage -- "$assets/PvZ-Linux"

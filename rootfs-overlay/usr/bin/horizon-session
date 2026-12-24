@@ -7,8 +7,11 @@ mkdir -p "$XDG_RUNTIME_DIR"
 chmod 700 "$XDG_RUNTIME_DIR"
 export LIBSEAT_BACKEND=seatd
 export XDG_SESSION_TYPE=wayland
-export WLR_RENDERER=pixman
+# Let Cage use the GPU (GLES2/Vulkan) for compositing and direct scanout;
+# fall back to software rendering only when there is no usable GPU.
 export WLR_RENDERER_ALLOW_SOFTWARE=1
+export HORIZON_KIOSK_RELATIVE_MOUSE=1
+export XCURSOR_THEME=Adwaita
 export GAME_DIR=${HORIZON_GAME_DIR:-/var/lib/horizon/game}
 mkdir -p "$GAME_DIR" /var/log/gtc
 # Make sure the mixer still has the console account's volume before the game
@@ -21,6 +24,60 @@ LOG=/var/log/gtc/session.log
 cd /usr/share/horizon || exit 1
 # Keep the session's output in a log file on disk.
 exec >> "$LOG" 2>&1
-exec cage -- /usr/share/horizon/horizon-client \
-    --resources /usr/share/horizon/.local/horizon-client/26.4.1 \
-    --game-dir "$GAME_DIR" --player-dir "$GAME_DIR" --fullscreen
+# Keep the GPU clocks up while the game owns the screen, and hand control
+# back to the driver when the session ends.
+restore_gpu() {
+    for level in /sys/class/drm/card*/device/power_dpm_force_performance_level; do
+        [ -w "$level" ] && echo auto > "$level" 2>/dev/null || true
+    done
+}
+trap restore_gpu EXIT
+for level in /sys/class/drm/card*/device/power_dpm_force_performance_level; do
+    [ -w "$level" ] && echo high > "$level" 2>/dev/null || true
+done
+
+run_cage() {
+    local renderer=$1
+    local game=$2
+    WLR_RENDERER="$renderer" cage -- "$game" \
+        --resources /usr/share/horizon/.local/horizon-client/26.4.1 \
+        --game-dir "$GAME_DIR" --player-dir "$GAME_DIR" --fullscreen
+}
+
+# If the compositor or game fails before drawing a frame, retry with the
+# software compositor and then the known-good game binary. A failure after
+# the game has started is reported as-is instead of silently relaunching it.
+AFTER_FIRST_FRAME=0
+try_game() {
+    local renderer=$1
+    local game=$2
+    local start status
+    AFTER_FIRST_FRAME=0
+    start=$(wc -l < "$LOG")
+    echo "GTC: starting $(basename "$game") with WLR_RENDERER=$renderer"
+    run_cage "$renderer" "$game"
+    status=$?
+    if [ "$status" -eq 0 ]; then
+        return 0
+    fi
+    if tail -n +"$((start + 1))" "$LOG" | grep -q 'Horizon: first frame'; then
+        AFTER_FIRST_FRAME=1
+        return "$status"
+    fi
+    echo "GTC: session exited with status $status before the first frame (WLR_RENDERER=$renderer, $(basename "$game"))" >&2
+    return "$status"
+}
+
+GAME=/usr/share/horizon/horizon-client
+FALLBACK=/usr/share/horizon/horizon-client.fallback
+try_game auto "$GAME"
+status=$?
+if [ "$status" -ne 0 ] && [ "$AFTER_FIRST_FRAME" -eq 0 ]; then
+    try_game pixman "$GAME"
+    status=$?
+fi
+if [ "$status" -ne 0 ] && [ "$AFTER_FIRST_FRAME" -eq 0 ] && [ -x "$FALLBACK" ]; then
+    try_game pixman "$FALLBACK"
+    status=$?
+fi
+exit "$status"

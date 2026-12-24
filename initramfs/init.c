@@ -1,8 +1,4 @@
-// GTC initramfs init: boots the installed system when a root partition
-// labelled GTCROOT is present; otherwise finds the boot medium (the live or
-// installer ISO), mounts its root filesystem through a loop device with a
-// writable tmpfs overlay, and switches to it. Freestanding (no libc): it must
-// run on any x86-64 CPU, whatever the machine that built it had.
+// Boot GTCROOT or mount the ISO's root image with a writable tmpfs overlay.
 
 typedef unsigned long u64;
 typedef long i64;
@@ -25,15 +21,18 @@ static i64 sys6(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
 #define SYS_close 3
 #define SYS_ioctl 16
 #define SYS_pread64 17
+#define SYS_access 21
 #define SYS_nanosleep 35
 #define SYS_mkdir 83
 #define SYS_chdir 80
 #define SYS_chroot 161
 #define SYS_mount 165
+#define SYS_umount2 166
 #define SYS_execve 59
 
 #define O_RDONLY 0
 #define O_RDWR 2
+#define X_OK 1
 
 #define LOOP_SET_FD 0x4C00
 #define LOOP_CTL_GET_FREE 0x4C82
@@ -219,6 +218,13 @@ static int try_installed_dev(const char *dev) {
         return 0;
     i64 ret = sys6(SYS_mount, (i64)dev, (i64)"/newroot", (i64)"ext4", 0, 0, 0);
     if (ret == 0) {
+        // Older installers labelled the partition before copying the system.
+        if (sys6(SYS_access, (i64)"/newroot/sbin/init", X_OK, 0, 0, 0, 0) != 0 ||
+            sys6(SYS_access, (i64)"/newroot/usr/bin/horizonos-shell", X_OK, 0, 0, 0, 0) != 0) {
+            msg_dev("ignoring incomplete GTC installation on ", dev);
+            sys6(SYS_umount2, (i64)"/newroot", 0, 0, 0, 0, 0);
+            return 0;
+        }
         msg_dev("booting installed GTC from ", dev);
         return 1;
     }
@@ -232,7 +238,14 @@ static int find_installed(void) {
 }
 
 static int try_iso_dev(const char *dev) {
-    return try_mount(dev, "/mnt/iso", "iso9660");
+    if (!try_mount(dev, "/mnt/iso", "iso9660"))
+        return 0;
+    if (!exists("/mnt/iso/gtc/rootfs.ext4")) {
+        sys6(SYS_umount2, (i64)"/mnt/iso", 0, 0, 0, 0, 0);
+        return 0;
+    }
+    msg_dev("booted from ", dev);
+    return 1;
 }
 
 static int mount_iso(void) {
@@ -241,24 +254,16 @@ static int mount_iso(void) {
     for (int n = 0; n < 16; n++) {
         copy_str(dev, "/dev/sr", 32);
         append_num(dev, n, 32);
-        if (try_mount(dev, "/mnt/iso", "iso9660")) {
-            msg_dev("booted from ", dev);
+        if (try_iso_dev(dev))
             return 1;
-        }
     }
     static const char *names[] = {"/dev/vda", "/dev/vdb", "/dev/vdc", "/dev/vdd", "/dev/sda",
                                   "/dev/sdb", "/dev/sdc", "/dev/sdd", "/dev/hda", 0};
     for (int i = 0; names[i]; i++) {
-        if (try_mount(names[i], "/mnt/iso", "iso9660")) {
-            msg_dev("booted from ", names[i]);
+        if (try_iso_dev(names[i]))
             return 1;
-        }
     }
-    if (for_each_partition(try_iso_dev)) {
-        msg("booted from a partition");
-        return 1;
-    }
-    return 0;
+    return for_each_partition(try_iso_dev);
 }
 
 static int set_up_loop(const char *image, char *dev_out) {
@@ -294,7 +299,6 @@ static int set_up_loop(const char *image, char *dev_out) {
 }
 
 int main(void) {
-    // The initramfs may not carry these folders; the mounts need them.
     sys6(SYS_mkdir, (i64)"/proc", 0755, 0, 0, 0, 0);
     sys6(SYS_mkdir, (i64)"/sys", 0755, 0, 0, 0, 0);
     sys6(SYS_mkdir, (i64)"/dev", 0755, 0, 0, 0, 0);
@@ -383,7 +387,6 @@ int main(void) {
         msg("chroot failed");
         return 16;
     }
-    msg("starting");
     const char *env_use[8];
     int e = 0;
     env_use[e++] = "PATH=/usr/local/bin:/usr/bin:/usr/sbin:/bin:/sbin";
