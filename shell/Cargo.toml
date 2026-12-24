@@ -3,6 +3,8 @@ name = "horizonos-shell"
 version = "1.0.0"
 edition = "2021"
 description = "HorizonOS console shell: the home screen of a PC that boots like a console"
+license = "GPL-2.0-only"
+repository = "https://github.com/ElGtcraft9/GTC"
 
 [dependencies]
 tiny-skia = "0.11"

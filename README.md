@@ -7,7 +7,19 @@ cuenta **Gtc9355** se puede cambiar en Ajustes y no hay cuenta de Microsoft ni
 launcher.
 
 Todo vive en `/run/media/gt/ADATA/horizonos/`. Las dos imágenes finales están
-en `/run/media/gt/ADATA/`:
+en `/run/media/gt/ADATA/`.
+
+## Licencia
+
+GTC se distribuye bajo la **GNU General Public License v2.0**
+(`GPL-2.0-only`). El texto completo está en [`LICENSE`](LICENSE) y también se
+incluye en el sistema instalado como `/usr/share/doc/gtc/LICENSE`.
+
+Copyright (C) 2026 ElGtcraft9.
+
+Los componentes de terceros incluidos o enlazados (fuentes Barlow bajo OFL,
+dependencias de Rust, PvZ-x64, Horizon y demás paquetes del sistema) conservan
+sus propias licencias y avisos.
 
 ## Alpha
 

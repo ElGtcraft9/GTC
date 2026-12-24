@@ -80,6 +80,7 @@ install -m 0755 "$GAME_BIN" "$BUILD/rootfs/usr/share/horizon/horizon-client"
 if [ -x "$GAME_FALLBACK_BIN" ]; then
     install -m 0755 "$GAME_FALLBACK_BIN" "$BUILD/rootfs/usr/share/horizon/horizon-client.fallback"
 fi
+install -D -m 0644 "$ROOT/LICENSE" "$BUILD/rootfs/usr/share/doc/gtc/LICENSE"
 
 step "hero trailer"
 install -D -m 0644 "$TRAILER" "$BUILD/rootfs/usr/share/gtc/trailer.mp4"
