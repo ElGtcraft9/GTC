@@ -21,4 +21,40 @@ for entry in main.pak libbass.so compiled data images ogg particles properties r
 done
 cd "$runtime"
 exec > /var/log/gtc/pvz.log 2>&1
+
+# BASS (music) and miniaudio (effects) each open ALSA's default PCM. On
+# some PCs card 0 only has HDMI outputs, so the stock default cannot open
+# device 0. Give both engines the same shareable PCM for this session.
+if [ -z "${ALSA_CONFIG_PATH:-}" ] && [ -r /proc/asound/pcm ]; then
+    addresses=$(awk -F ' *: *' '
+        $1 ~ /^[0-9]+-[0-9]+$/ && /: playback [1-9]/ {
+            split($1, pcm, "-")
+            address = sprintf("%d:%d", pcm[1], pcm[2])
+            if (tolower($2) ~ /hdmi|displayport|spdif|s\/pdif|iec958/)
+                digital[++count] = address
+            else
+                print address
+        }
+        END { for (i = 1; i <= count; i++) print digital[i] }
+    ' /proc/asound/pcm)
+    while IFS=: read -r card device && [ -n "$card" ]; do
+        cat > "$runtime/alsa.conf" <<EOF
+</usr/share/alsa/alsa.conf>
+pcm.!default {
+    type plug
+    slave.pcm "dmix:CARD=$card,DEV=$device"
+}
+EOF
+        if ALSA_CONFIG_PATH="$runtime/alsa.conf" timeout 2s aplay \
+            -q -N -t raw -f S16_LE -c 2 -r 44100 /dev/null; then
+            export ALSA_CONFIG_PATH="$runtime/alsa.conf"
+            printf 'PvZ: salida ALSA %s:%s (dmix)\n' "$card" "$device"
+            break
+        fi
+    done <<< "$addresses"
+    if [ -z "${ALSA_CONFIG_PATH:-}" ]; then
+        printf 'PvZ: ninguna salida ALSA compartida disponible; usando la configuración predeterminada\n'
+    fi
+fi
+
 exec cage -- "$assets/PvZ-Linux"

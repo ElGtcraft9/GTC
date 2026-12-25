@@ -19,6 +19,8 @@ pub enum Img {
     Full,
     /// A 1080p frame of the trailer, used until the video produces frames.
     Poster,
+    Pvz,
+    Roblox,
 }
 
 const FONT_BYTES: [(&[u8], Face); 5] = [
@@ -35,9 +37,11 @@ const FONT_BYTES: [(&[u8], Face); 5] = [
     ),
 ];
 
-const IMG_BYTES: [&[u8]; 2] = [
+const IMG_BYTES: [&[u8]; 4] = [
     include_bytes!("../assets/gtc_full.png"),
     include_bytes!("../assets/poster.png"),
+    include_bytes!("../assets/pvz.png"),
+    include_bytes!("../assets/roblox.png"),
 ];
 
 fn face_index(f: Face) -> usize {
@@ -128,7 +132,7 @@ pub struct Renderer {
     pub oy: f32,
     fonts: Vec<Font>,
     glyphs: HashMap<(u8, u32, char), Glyph>,
-    images: [Pixmap; 2],
+    images: [Pixmap; 4],
     /// Design-space clip for text, when a caller clips a region.
     clip: Option<DRect>,
 }
@@ -341,6 +345,8 @@ impl Renderer {
         let idx = match img {
             Img::Full => 0,
             Img::Poster => 1,
+            Img::Pvz => 2,
+            Img::Roblox => 3,
         };
         let pix = &self.images[idx];
         let (iw, ih) = (pix.width() as f32, pix.height() as f32);

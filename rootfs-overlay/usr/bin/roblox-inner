@@ -1,0 +1,60 @@
+#!/bin/bash
+set -euo pipefail
+
+# The minimal appliance has no user sound service. Keep these daemons scoped to
+# the Roblox D-Bus session and stop them before returning to the framebuffer.
+pids=()
+session_dir=$(mktemp -d "$XDG_RUNTIME_DIR/roblox.XXXXXX")
+cleanup() {
+    if ((${#pids[@]})); then
+        kill "${pids[@]}" 2>/dev/null || true
+        wait "${pids[@]}" 2>/dev/null || true
+    fi
+    rmdir "$session_dir" 2>/dev/null || true
+}
+trap cleanup EXIT
+if command -v pipewire >/dev/null; then
+    pipewire & pids+=("$!")
+    for _ in {1..30}; do
+        [ -S "$XDG_RUNTIME_DIR/pipewire-0" ] && break
+        sleep 0.1
+    done
+    if command -v wireplumber >/dev/null; then wireplumber & pids+=("$!"); fi
+    if command -v pipewire-pulse >/dev/null; then pipewire-pulse & pids+=("$!"); fi
+fi
+
+# Virtual displays without 3D can reject both EGL and Vulkan. Retry Cage with
+# Pixman only when it failed before handing off to the application.
+run_cage() {
+    local status=0
+    if [ "$WLR_RENDERER" = pixman ]; then
+        cage -- "$@"
+        return
+    fi
+
+    mkdir "$session_dir/starting"
+    cage -- bash -c 'rmdir "$1" && shift && exec "$@"' bash "$session_dir/starting" "$@" || status=$?
+    if [ -d "$session_dir/starting" ]; then
+        rmdir "$session_dir/starting"
+        if [ "$status" -ne 0 ]; then
+            echo "Cage no pudo iniciar la aplicación ($status); reintentando con Pixman." >&2
+            export WLR_RENDERER=pixman
+            cage -- "$@"
+            return
+        fi
+    fi
+    return "$status"
+}
+
+# Cordial owns installation and verification of Roblox builds.
+has_build() {
+    find "$XDG_DATA_HOME/cordial/builds" -name libroblox.so -type f -print -quit 2>/dev/null | grep -q .
+}
+if ! has_build; then
+    run_cage /usr/bin/cordial
+    if ! has_build; then
+        echo "No hay una versión de Roblox instalada en Cordial." >&2
+        exit 0
+    fi
+fi
+run_cage /usr/bin/gtc-roblox-launcher

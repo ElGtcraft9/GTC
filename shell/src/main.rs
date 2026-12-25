@@ -233,6 +233,7 @@ fn run_live(settings: Settings, installer_mode: bool) {
         }
     };
     settings::apply_volume(settings.volume);
+    video::play_intro(&mut fb, settings.volume);
     let mut app = App::new(settings);
     app.screen_size = (fb.w, fb.h);
     if installer_mode {

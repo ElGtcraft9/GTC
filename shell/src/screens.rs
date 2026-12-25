@@ -198,10 +198,13 @@ fn home(app: &App, r: &mut Renderer, frame: Option<&Frame>) {
     // The trailer is the hero: full-bleed video, poster until the first frame.
     if let Some(f) = frame {
         r.blit_frame(&f.rgba, f.w, f.h);
-    } else if app.home_game() == Some(Game::Minecraft) {
-        r.image(Img::Poster, FULL, true);
     } else {
-        r.clear(BG);
+        match app.home_game() {
+            Some(Game::Minecraft) => r.image(Img::Poster, FULL, true),
+            Some(Game::PlantsVsZombies) => r.image(Img::Pvz, FULL, true),
+            Some(Game::Roblox) => r.image(Img::Roblox, FULL, true),
+            None => r.clear(BG),
+        }
     }
 
     // Veils: the art stays visible at the top; the bottom sinks into the dark.
@@ -259,8 +262,7 @@ fn home(app: &App, r: &mut Renderer, frame: Option<&Frame>) {
         let rad = RADIUS * scale;
         match i {
             0 => {
-                r.round_rect(rect, rad, SURFACE_HI);
-                art::play(r, rect.x + rect.w / 2.0, rect.y + rect.h * 0.42, 23.0 * scale, TEXT);
+                r.image(Img::Pvz, rect, true);
             }
             1 => {
                 r.image(Img::Poster, rect, true);
@@ -270,6 +272,9 @@ fn home(app: &App, r: &mut Renderer, frame: Option<&Frame>) {
                 );
             }
             2 => {
+                r.image(Img::Roblox, rect, true);
+            }
+            3 => {
                 r.round_rect(rect, rad, SURFACE_HI);
                 art::gear(r, rect.x + rect.w / 2.0, rect.y + rect.h * 0.42, 25.0 * scale, TEXT_2);
             }

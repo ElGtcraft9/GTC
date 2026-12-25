@@ -70,7 +70,7 @@ pub enum Screen {
     Launching(Game),
 }
 
-pub const HOME_TILES: [&str; 4] = ["Plants vs. Zombies", "Minecraft", "Ajustes", "Energía"];
+pub const HOME_TILES: [&str; 5] = ["Plants vs. Zombies", "Minecraft", "Roblox", "Ajustes", "Energía"];
 
 /// The on-screen keyboard, same rows and keys as the reference keyboard.
 /// Row 4 holds the wide special keys.
@@ -625,7 +625,7 @@ impl App {
             Event::Nav(Nav::Right | Nav::Down) => self.set_home_focus(self.home_focus + 1),
             Event::Confirm => match (self.home_game(), self.home_focus) {
                 (Some(game), _) => self.start_game(game),
-                (None, 2) => {
+                (None, 3) => {
                     self.in_content = false;
                     self.screen = Screen::Settings;
                 }
@@ -641,7 +641,8 @@ impl App {
                         "Minecraft 26.4.1 | Cuenta local: {}",
                         self.settings.username
                     ),
-                    2 => "Ajustes: cuenta, pantalla, sonido, control y red".to_owned(),
+                    2 => "Roblox mediante Cordial (cliente no oficial)".to_owned(),
+                    3 => "Ajustes: cuenta, pantalla, sonido, control y red".to_owned(),
                     _ => "Suspender, reiniciar o apagar".to_owned(),
                 };
                 self.toast(msg);
@@ -654,6 +655,7 @@ impl App {
         match self.home_focus {
             0 => Some(Game::PlantsVsZombies),
             1 => Some(Game::Minecraft),
+            2 => Some(Game::Roblox),
             _ => None,
         }
     }

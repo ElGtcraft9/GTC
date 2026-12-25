@@ -1,10 +1,37 @@
 # GTC 1.0
 
-Una consola para PC: arranca directo a una interfaz de consola (sin escritorio),
-se maneja con mando, teclado y ratón. Abre en Plants vs. Zombies con su tráiler
-y permite elegir Minecraft (Horizon) desde Inicio. Todo es local: la
+Una consola para PC: al arrancar, reproduce el vídeo de presentación una vez y
+abre automáticamente la interfaz (o el instalador en la ISO Installer).
+Se maneja con mando, teclado y ratón. Inicio abre en Plants vs. Zombies con su
+tráiler y permite elegir Minecraft (Horizon). Todo es local: la
 cuenta **Gtc9355** se puede cambiar en Ajustes y no hay cuenta de Microsoft ni
 launcher.
+
+Inicio incluye también Roblox con Cordial, un cliente no oficial que puede
+conllevar riesgo para la cuenta. La ficha y el tráiler están incluidos; Cordial
+es opcional y debe prepararse por separado. `tools/build-roblox-launcher.sh`
+construye una copia aislada de RustLauncher con el backend de Cordial de
+`roblox-launcher/linux.rs`; no modifica el launcher de referencia. Para
+incorporarlo a una ISO, indique
+`GTC_CORDIAL_ROOT` al construir: debe apuntar a un árbol de instalación completo
+compatible con el rootfs de GTC, incluidos `usr/bin/cordial-shell`, `cordial-run`,
+recursos y dependencias. Sin ese árbol, Roblox aparece como no instalado. En el
+primer arranque, Cordial requiere conexión y descargar o importar Roblox desde
+su propia interfaz; después se abre el launcher adaptado. Sus datos se guardan
+en `/var/lib/cordial`. El inicio de sesión de RustLauncher y el del cliente
+pueden requerir autenticarse por separado. Los efectos específicos de Sober no
+se aplican a Cordial. La integración completa y su rendimiento en GTC aún
+requieren pruebas con una instalación de Cordial y una ISO arrancada.
+
+Para preparar la integración una vez compilados los cuatro ejecutables de
+Cordial, ejecuta `tools/stage-cordial.sh`. Después, para generar las imágenes,
+usa `GTC_CORDIAL_ROOT="$PWD/build/cordial-root" ./build-iso.sh`. El constructor
+incluye WebKitGTK y los paquetes de audio en el rootfs; si WebKitGTK está en
+`build/cordial-deps/packages/`, comprueba su firma antes de utilizarlo. El script
+de ISO modifica los artefactos de `build/` y las imágenes de salida existentes.
+Para aislar una compilación se pueden usar `GTC_BUILD_DIR` y `GTC_OUTPUT_DIR`,
+y `GTC_PVZ_RUNTIME` permite reutilizar un PvZ ya compilado. El directorio de
+trabajo aislado necesita `kernel/.config`.
 
 Todo vive en `/run/media/gt/ADATA/horizonos/`. Las dos imágenes finales están
 en `/run/media/gt/ADATA/`.
@@ -111,10 +138,8 @@ de la cuenta debe tener 1–16 letras, dígitos o `_`.
 - **Kernel Linux 7.4.0-horizonos**, compilado desde
   `/run/media/gt/ADATA/linux-master` con la configuración de
   `build/kernel/.config`: drivers de gráficos, sonido, red y entrada
-  integrados; initramfs propio embebido; logotipo de arranque de GTC
-  (`drivers/video/logo/logo_linux_clut224.ppm`). Línea de comandos:
-  `console=tty0 console=ttyS0 quiet loglevel=3 preempt=full
-  vt.global_cursor_default=0 fbcon=logo-count:1 fbcon=logo-pos:center`.
+  integrados e initramfs propio embebido. Se desactiva el logotipo del kernel
+  para que el vídeo de presentación sea la primera imagen de GTC.
 - **Initramfs propio** (`initramfs/init.c`, sin libc): si encuentra una
   partición ext4 con etiqueta `GTCROOT`, arranca directamente el sistema
   instalado (aunque el medio de instalación siga puesto). Si no, monta la ISO,
@@ -128,7 +153,9 @@ de la cuenta debe tener 1–16 letras, dígitos o `_`.
   `/usr/bin/gtc-volume`, y el kernel incluye los códecs HDA, AC'97 y USB audio.
 - **Shell GTC** (`shell/`, Rust): dibuja directamente en `/dev/fb0` con
   tiny-skia y fuentes Barlow incrustadas; lee mando, teclado y ratón por
-  `evdev`; reproduce el tráiler con `ffmpeg` en un hilo (solo se guarda el
+  `evdev`. Al arrancar reproduce `/usr/share/gtc/boot-intro.mp4` con el volumen
+  guardado. Si falta el vídeo o no se puede reproducir, continúa a la interfaz.
+  Reproduce el tráiler con `ffmpeg` en un hilo (solo se guarda el
   último fotograma) y lo compone con la interfaz en el mismo búfer. Pantallas:
   Inicio (vídeo + selector), Ajustes (Cuenta, Pantalla, Sonido,
    Control, Red, Acerca de), teclado en pantalla, Energía, aviso de inicio del juego

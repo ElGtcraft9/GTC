@@ -60,6 +60,7 @@ if [ -x /usr/bin/gtc-volume ]; then
 fi
 
 # Bring up interfaces and start DHCP in the background.
+ip link set lo up 2>/dev/null || true
 for f in /sys/class/net/*; do
     n=$(basename "$f")
     [ "$n" = lo ] && continue

@@ -31,6 +31,9 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--work", required=True)
     ap.add_argument("--iso")
+    ap.add_argument("--root9p", help="test-only writable rootfs directory")
+    ap.add_argument("--kernel", help="kernel for --root9p")
+    ap.add_argument("--initrd", help="test initramfs for --root9p")
     ap.add_argument("--disk", action="append", default=[])
     ap.add_argument("--vars")
     ap.add_argument("--mem", type=int, default=4096)
@@ -38,6 +41,8 @@ def main():
     ap.add_argument("--events", default="")
     ap.add_argument("--duration", type=float, default=0)
     args = ap.parse_args()
+    if args.root9p and not (args.kernel and args.initrd):
+        ap.error("--root9p requires --kernel and --initrd")
 
     tools = os.path.join(ROOT, "tools")
     qemu = os.path.join(tools, "qemu-root/usr/bin/qemu-system-x86_64")
@@ -79,6 +84,13 @@ def main():
     ]
     if args.iso:
         cmd += ["-cdrom", args.iso]
+    if args.root9p:
+        cmd += [
+            "-kernel", os.path.abspath(args.kernel),
+            "-initrd", os.path.abspath(args.initrd),
+            "-append", "console=tty0 console=ttyS0",
+            "-virtfs", f"local,path={os.path.abspath(args.root9p)},mount_tag=root,security_model=none",
+        ]
     for disk in args.disk:
         cmd += ["-drive", f"file={disk},format=raw,if=virtio,cache=unsafe"]
     proc = subprocess.Popen(cmd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

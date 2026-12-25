@@ -6,7 +6,7 @@
 set -euo pipefail
 
 ROOT=/run/media/gt/ADATA/horizonos
-BUILD=$ROOT/build
+BUILD=${GTC_BUILD_DIR:-$ROOT/build}
 KSRC=/run/media/gt/ADATA/linux-master
 KERNEL=$BUILD/kernel
 VERSION=${HORIZON_VERSION_DIR:-/run/media/gt/ADATA/horizon-launcher/versions/nightly-2026-12-06-11cd443}
@@ -15,8 +15,13 @@ GAME_FALLBACK_BIN=${HORIZON_GAME_FALLBACK_BIN:-/run/media/gt/ADATA/horizon-build
 SHELL_BIN=$ROOT/shell/target/release/horizonos-shell
 TRAILER=${GTC_TRAILER_SRC:-/run/media/gt/ADATA/assets/Official Minecraft Trailer.mp4}
 PVZ_TRAILER=${GTC_PVZ_TRAILER_SRC:-/run/media/gt/ADATA/Plants vs. Zombies Game Trailer.mp4}
+ROBLOX_TRAILER=${GTC_ROBLOX_TRAILER_SRC:-/run/media/gt/ADATA/Roblox _ Official Trailer (2019).mp4}
+# Optional complete, pre-installed Cordial root (usr/bin, usr/share, etc.).
+CORDIAL_ROOT=${GTC_CORDIAL_ROOT:-}
+ROBLOX_LAUNCHER=${GTC_ROBLOX_LAUNCHER_BIN:-$BUILD/roblox-launcher/target/release/rust-launcher}
 GAME_RESOURCES=${HORIZON_RESOURCES:-/run/media/gt/ADATA/mc-26.4.1/resources}
-OUT=/run/media/gt/ADATA
+OUT=${GTC_OUTPUT_DIR:-/run/media/gt/ADATA}
+CORDIAL_DEPS=${GTC_CORDIAL_DEPS:-$ROOT/build/cordial-deps}
 LIVE_ISO=$OUT/GTC-Live-1.0-x86_64.iso
 INSTALLER_ISO=$OUT/GTC-Installer-1.0-x86_64.iso
 
@@ -25,6 +30,7 @@ export PATH=$ROOT/tools/bc/usr/bin:$PATH
 step() { echo; echo "== $* =="; }
 
 mkdir -p "$BUILD"
+mkdir -p "$OUT"
 
 step "shell (release)"
 if [ ! -x "$SHELL_BIN" ] || [ -n "$(find "$ROOT/shell/src" "$ROOT/shell/assets" "$ROOT/shell/Cargo.toml" -newer "$SHELL_BIN" -print -quit)" ]; then
@@ -44,11 +50,55 @@ if [ ! -r "$PVZ_TRAILER" ]; then
     echo "missing PvZ trailer: $PVZ_TRAILER" >&2
     exit 1
 fi
+if [ ! -r "$ROBLOX_TRAILER" ]; then
+    echo "missing Roblox trailer: $ROBLOX_TRAILER" >&2
+    exit 1
+fi
+if [ -n "$CORDIAL_ROOT" ] && [ ! -x "$CORDIAL_ROOT/usr/bin/cordial-shell" ]; then
+    echo "GTC_CORDIAL_ROOT must contain usr/bin/cordial-shell and its dependencies" >&2
+    exit 1
+fi
+if [ -n "$CORDIAL_ROOT" ] && [ ! -x "$ROBLOX_LAUNCHER" ]; then
+    echo "missing adapted Roblox launcher: $ROBLOX_LAUNCHER (run tools/build-roblox-launcher.sh)" >&2
+    exit 1
+fi
+if [ -n "$CORDIAL_ROOT" ] && [ -z "${GTC_ROBLOX_LAUNCHER_BIN:-}" ] && [ ! -f "$BUILD/roblox-launcher/target/release/.gtc-launcher-ready" ]; then
+    echo "adapted Roblox launcher build is incomplete; run tools/build-roblox-launcher.sh" >&2
+    exit 1
+fi
+if [ -n "$CORDIAL_ROOT" ] && { [ "$ROOT/tools/build-roblox-launcher.sh" -nt "$ROBLOX_LAUNCHER" ] || [ "$ROOT/roblox-launcher/linux.rs" -nt "$ROBLOX_LAUNCHER" ]; }; then
+    echo "adapted Roblox launcher is older than its integration; rebuild it" >&2
+    exit 1
+fi
 step "Plants vs. Zombies (Linux)"
-bash "$ROOT/tools/build-pvz.sh" "$BUILD/pvz-runtime"
+if [ -n "${GTC_PVZ_RUNTIME:-}" ]; then
+    [ -x "$GTC_PVZ_RUNTIME/PvZ-Linux" ] && [ -r "$GTC_PVZ_RUNTIME/main.pak" ] || {
+        echo "GTC_PVZ_RUNTIME no contiene un PvZ válido" >&2
+        exit 1
+    }
+    mkdir -p "$BUILD/pvz-runtime"
+    cp -a "$GTC_PVZ_RUNTIME/." "$BUILD/pvz-runtime/"
+else
+    bash "$ROOT/tools/build-pvz.sh" "$BUILD/pvz-runtime"
+fi
 
 step "rootfs packages"
 SEEDS="bash,coreutils,util-linux,cage,mesa,vulkan-radeon,vulkan-swrast,vulkan-icd-loader,libinput,libdrm,wayland,libxkbcommon,adwaita-cursors,sdl2-compat,fontconfig,freetype2,alsa-lib,alsa-utils,dhcpcd,iproute2,procps-ng,kmod,shadow,kbd,bluez,bluez-utils,pixman,dbus,e2fsprogs,findutils,grep,sed,gawk,systemd,ffmpeg,rsync,efibootmgr,dosfstools,libdisplay-info,seatd"
+PKG_DIRS=(--pkg-dir "$ROOT/tools/pkgs")
+if [ -n "$CORDIAL_ROOT" ]; then
+    SEEDS="$SEEDS,gtk4,libadwaita,webkitgtk-6.0,pipewire,pipewire-pulse,wireplumber,ca-certificates,gsettings-desktop-schemas"
+    if [ -f "$CORDIAL_DEPS/packages/webkitgtk.pkg.tar.zst" ]; then
+        pacman-key --verify "$CORDIAL_DEPS/packages/webkitgtk.pkg.tar.zst.sig" "$CORDIAL_DEPS/packages/webkitgtk.pkg.tar.zst"
+        PKG_DIRS+=(--pkg-dir "$CORDIAL_DEPS/packages")
+    fi
+    for binary in "$ROBLOX_LAUNCHER" "$CORDIAL_ROOT/usr/bin/cordial-shell" "$CORDIAL_ROOT/usr/bin/cordial-run" "$CORDIAL_ROOT/usr/bin/cordial-session" "$CORDIAL_ROOT/usr/bin/cordial-rosemary"; do
+        [ -x "$binary" ] || { echo "missing Cordial binary: $binary" >&2; exit 1; }
+        while IFS= read -r lib; do
+            pkg=$(pacman -Qoq "$lib" 2>/dev/null | head -1 || true)
+            [ -z "$pkg" ] || SEEDS="$SEEDS,$pkg"
+        done < <(LD_LIBRARY_PATH="$CORDIAL_DEPS/sysroot/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ldd "$binary" 2>/dev/null | awk '$3 ~ /^\// {print $3}')
+    done
+fi
 # Every library the game links against gets its owning package.
 LIBS=$(ldd "$GAME_BIN" 2>/dev/null | awk '{print $3}' | grep '^/' | sort -u)
 for lib in $LIBS; do
@@ -57,12 +107,20 @@ for lib in $LIBS; do
 done
 rm -rf "$BUILD/rootfs"
 python3 "$ROOT/tools/mkrootfs.py" "$BUILD/rootfs" \
-    --pkg-dir "$ROOT/tools/pkgs" \
+    "${PKG_DIRS[@]}" \
     --seeds "$SEEDS" \
     --keep-list "$BUILD/rootfs-packages.txt" 2>&1 | tail -3
 
 step "overlay"
 cp -a "$ROOT/rootfs-overlay/." "$BUILD/rootfs/"
+if [ -n "$CORDIAL_ROOT" ]; then
+    cp -a "$CORDIAL_ROOT/." "$BUILD/rootfs/"
+    ln -sf cordial-shell "$BUILD/rootfs/usr/bin/cordial"
+    install -m 0755 "$ROBLOX_LAUNCHER" "$BUILD/rootfs/usr/bin/gtc-roblox-launcher"
+    install -D -m 0644 "${GTC_ROBLOX_LAUNCHER_SRC:-/run/media/gt/ADATA/Roblox-rust-Launcher-main (1)/Roblox-rust-Launcher-main}/LICENSE" "$BUILD/rootfs/usr/share/licenses/gtc-roblox-launcher/LICENSE"
+else
+    echo "Cordial no incluido: configura GTC_CORDIAL_ROOT para añadirlo." >&2
+fi
 install -m 0755 "$SHELL_BIN" "$BUILD/rootfs/usr/bin/horizonos-shell"
 install -m 0755 "$ROOT/rootfs-overlay/usr/bin/gtc-install" "$BUILD/rootfs/usr/bin/gtc-install"
 install -m 0755 "$ROOT/rootfs-overlay/usr/bin/pvz-session" "$BUILD/rootfs/usr/bin/pvz-session"
@@ -85,10 +143,21 @@ install -D -m 0644 "$ROOT/LICENSE" "$BUILD/rootfs/usr/share/doc/gtc/LICENSE"
 step "hero trailer"
 install -D -m 0644 "$TRAILER" "$BUILD/rootfs/usr/share/gtc/trailer.mp4"
 install -D -m 0644 "$PVZ_TRAILER" "$BUILD/rootfs/usr/share/gtc/pvz-trailer.mp4"
+install -D -m 0644 "$ROBLOX_TRAILER" "$BUILD/rootfs/usr/share/gtc/roblox-trailer.mp4"
 cp -a "$BUILD/pvz-runtime" "$BUILD/rootfs/usr/share/gtc/pvz"
 
 step "rootfs fixes"
 ldconfig -r "$BUILD/rootfs" 2>/dev/null || true
+if [ -n "$CORDIAL_ROOT" ]; then
+    # Pacman's schema cache is generated by an install hook, not in its file
+    # database; rebuild it for GTK and the desktop portal in the new rootfs.
+    glib-compile-schemas "$BUILD/rootfs/usr/share/glib-2.0/schemas"
+    # Arch generates its CA bundle in a package hook, so it is not in pacman's
+    # file list. Copy the host's current trusted bundle; never disable TLS
+    # verification when the bundle is absent.
+    install -Dm644 /etc/ca-certificates/extracted/tls-ca-bundle.pem \
+        "$BUILD/rootfs/etc/ca-certificates/extracted/tls-ca-bundle.pem"
+fi
 mkdir -p "$BUILD/rootfs/var/lib/horizon/game" "$BUILD/rootfs/var/lib/gtc" \
     "$BUILD/rootfs/var/log/gtc" "$BUILD/rootfs/media" "$BUILD/rootfs/efi"
 rm -rf "$BUILD/rootfs/var/lib/horizonos"
@@ -99,6 +168,10 @@ volume=70
 EOF
 # An empty fstab is fine on the live system; the installer writes the disk's.
 : > "$BUILD/rootfs/etc/fstab"
+# A host resolver may point to its own 127.0.0.53 stub, which does not exist in
+# GTC. DHCP fills this regular file with the network-provided DNS servers.
+rm -f "$BUILD/rootfs/etc/resolv.conf"
+: > "$BUILD/rootfs/etc/resolv.conf"
 cat > "$BUILD/rootfs/etc/nsswitch.conf" <<EOF
 passwd: files
 group: files
@@ -127,13 +200,14 @@ gcc -static -nostdlib -ffreestanding -fno-stack-protector -fno-pic -no-pie -marc
 (cd "$BUILD/initramfs" && find . | cpio -o -H newc 2>/dev/null | gzip -9) > "$BUILD/initramfs.cpio.gz"
 ls -l "$BUILD/initramfs.cpio.gz"
 
-step "kernel with the initramfs and the GTC boot logo"
-cp "$BUILD/logo-224.ppm" "$KSRC/drivers/video/logo/logo_linux_clut224.ppm"
+step "kernel with the initramfs"
 cd "$KSRC"
 scripts/config --file "$KERNEL/.config" --set-str INITRAMFS_SOURCE "$BUILD/initramfs.cpio.gz"
+# Let the startup video be the first GTC graphic displayed.
+scripts/config --file "$KERNEL/.config" -d LOGO
 # VirtualBox's default VMSVGA adapter needs vmwgfx; simpledrm is a safe
 # fallback for firmware framebuffers on other UEFI machines.
-scripts/config --file "$KERNEL/.config" -e DRM_VMWGFX -e SYSFB_SIMPLEFB
+scripts/config --file "$KERNEL/.config" -e DRM_VMWGFX -e SYSFB_SIMPLEFB -e FUSE_FS
 # Sound: HDA controllers without their codec parsers enumerate no PCM at all,
 # which is why games saw no output device. Cover every common HDA codec,
 # AC'97 (older VirtualBox) and USB audio, and keep plenty of PCM minors.
@@ -159,7 +233,7 @@ scripts/config --file "$KERNEL/.config" \
     -e HID_PLAYSTATION -e HID_SONY -e HID_NINTENDO -e HID_STEAM \
     -e MOUSE_PS2_VMMOUSE
 make O="$KERNEL" olddefconfig >/dev/null
-make O="$KERNEL" -j"$(nproc)" bzImage 2>&1 | tail -2
+make O="$KERNEL" -j"${GTC_KERNEL_JOBS:-$(nproc)}" bzImage 2>&1 | tail -2
 
 
 step "EFI boot image"
@@ -209,6 +283,5 @@ build_iso "$LIVE_ISO" GTCLIVE live
 step "installer ISO"
 build_iso "$INSTALLER_ISO" GTCINSTALL installer
 
-rm -f "$OUT/HorizonOS-1.0-x86_64.iso" "$BUILD/HorizonOS-test.iso"
 step "done"
 ls -lh "$LIVE_ISO" "$INSTALLER_ISO"
