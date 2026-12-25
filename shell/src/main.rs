@@ -17,15 +17,19 @@
 
 mod app;
 mod art;
+mod battery;
+mod bluetooth;
 mod draw;
 mod fb;
 mod input;
 mod installer;
+mod keymap;
 mod screens;
 mod session;
 mod settings;
 mod theme;
 mod video;
+mod wifi;
 
 use std::time::Instant;
 
@@ -120,6 +124,10 @@ fn prepare(app: &mut App, screen: &str, focus: usize, tab: usize, installer: boo
     app.screen = match screen {
         "settings" => Screen::Settings,
         "keyboard" => Screen::Keyboard(app::Keyboard::new(app.settings.username.clone())),
+        "keyboard-console" => {
+            app.pad = Some("Mando".into());
+            Screen::Keyboard(app::Keyboard::new(app.settings.username.clone()))
+        }
         "energy" | "power" => Screen::Energy,
         "launching" => Screen::Launching(app.home_game().unwrap_or(Game::PlantsVsZombies)),
         "installer" => {
@@ -148,9 +156,11 @@ fn dump_shots(dir: &str, size: (u32, u32)) {
         ("settings_sound", "settings", 0, 2),
         ("settings_control", "settings", 0, 3),
         ("settings_network", "settings", 0, 4),
-        ("settings_about", "settings", 0, 5),
+        ("settings_bluetooth", "settings", 0, 5),
+        ("settings_about", "settings", 0, 6),
         ("settings_account_row", "settings", 1, 0),
         ("keyboard", "keyboard", 0, 0),
+        ("keyboard_console", "keyboard-console", 0, 0),
         ("energy", "energy", 0, 0),
         ("launching", "launching", 0, 0),
     ];

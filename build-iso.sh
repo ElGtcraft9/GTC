@@ -84,6 +84,7 @@ fi
 
 step "rootfs packages"
 SEEDS="bash,coreutils,util-linux,cage,mesa,vulkan-radeon,vulkan-swrast,vulkan-icd-loader,libinput,libdrm,wayland,libxkbcommon,adwaita-cursors,sdl2-compat,fontconfig,freetype2,alsa-lib,alsa-utils,dhcpcd,iproute2,procps-ng,kmod,shadow,kbd,bluez,bluez-utils,pixman,dbus,e2fsprogs,findutils,grep,sed,gawk,systemd,ffmpeg,rsync,efibootmgr,dosfstools,libdisplay-info,seatd"
+SEEDS="$SEEDS,iw,iwd,xkeyboard-config,libx11,wireless-regdb,linux-firmware-atheros,linux-firmware-broadcom,linux-firmware-intel,linux-firmware-mediatek,linux-firmware-realtek"
 PKG_DIRS=(--pkg-dir "$ROOT/tools/pkgs")
 if [ -n "$CORDIAL_ROOT" ]; then
     SEEDS="$SEEDS,gtk4,libadwaita,webkitgtk-6.0,pipewire,pipewire-pulse,wireplumber,ca-certificates,gsettings-desktop-schemas"
@@ -179,19 +180,7 @@ hosts: files dns
 EOF
 mkdir -p "$BUILD/rootfs/etc/fonts"
 printf '<?xml version="1.0"?>\n<!DOCTYPE fontconfig SYSTEM "fonts.dtd">\n<fontconfig><cachedir>/var/cache/fontconfig</cachedir></fontconfig>\n' > "$BUILD/rootfs/etc/fonts/local.conf"
-head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$BUILD/rootfs/etc/machine-id"
-
-step "rootfs image"
-USED=$(du -sB1 "$BUILD/rootfs" | cut -f1)
-SIZE=$((USED + USED / 3 + 512 * 1024 * 1024))
-SIZE=$(( (SIZE / (64 * 1024 * 1024) + 1) * 64 * 1024 * 1024 ))
-rm -f "$BUILD/rootfs.ext4"
-truncate -s "$SIZE" "$BUILD/rootfs.ext4"
-# mkrootfs copies files as the host user (no root here), so the image would
-# store that uid/gid and setuid tools would break for root. unshare -r maps
-# the host user to uid 0 inside the namespace, so the image gets root:root.
-unshare -r mkfs.ext4 -q -F -L GTCROOT -d "$BUILD/rootfs" "$BUILD/rootfs.ext4"
-echo "rootfs.ext4: $(du -h "$BUILD/rootfs.ext4" | cut -f1), $(du -sh "$BUILD/rootfs" | cut -f1) used"
+dbus-uuidgen > "$BUILD/rootfs/etc/machine-id"
 
 step "initramfs"
 rm -rf "$BUILD/initramfs"
@@ -205,6 +194,7 @@ cd "$KSRC"
 scripts/config --file "$KERNEL/.config" --set-str INITRAMFS_SOURCE "$BUILD/initramfs.cpio.gz"
 # Let the startup video be the first GTC graphic displayed.
 scripts/config --file "$KERNEL/.config" -d LOGO
+scripts/config --file "$KERNEL/.config" -e POWER_SUPPLY -e ACPI_AC -e ACPI_BATTERY
 # VirtualBox's default VMSVGA adapter needs vmwgfx; simpledrm is a safe
 # fallback for firmware framebuffers on other UEFI machines.
 scripts/config --file "$KERNEL/.config" -e DRM_VMWGFX -e SYSFB_SIMPLEFB -e FUSE_FS
@@ -232,8 +222,50 @@ scripts/config --file "$KERNEL/.config" \
     -e HID_RAZER -e HID_MULTITOUCH -e HID_ELAN -e HID_WACOM \
     -e HID_PLAYSTATION -e HID_SONY -e HID_NINTENDO -e HID_STEAM \
     -e MOUSE_PS2_VMMOUSE
+# Bluetooth HID over GATT needs /dev/uhid. Load the radio drivers after
+# switching to the real root so their firmware is available at probe time.
+scripts/config --file "$KERNEL/.config" \
+    -e BT -e BT_BREDR -e BT_LE -e BT_HIDP -e UHID \
+    -m BT_HCIBTUSB -e BT_HCIBTUSB_RTL -e BT_HCIBTUSB_BCM \
+    -e BT_HCIBTUSB_MTK -m BT_INTEL_PCIE
+# Load Wi-Fi through udev once the real root (with firmware and regdb) is mounted.
+scripts/config --file "$KERNEL/.config" --keep-case \
+    -e MODULES -e WLAN -e RFKILL -e FW_LOADER -e FW_LOADER_COMPRESS \
+    -e FW_LOADER_COMPRESS_XZ -e FW_LOADER_COMPRESS_ZSTD \
+    -e CRYPTO_USER_API_HASH -e CRYPTO_USER_API_SKCIPHER -e CRYPTO_SHA1 \
+    -e CRYPTO_SHA256 -e CRYPTO_SHA512 -e CRYPTO_MD5 -e CRYPTO_HMAC \
+    -e CRYPTO_AES -e CRYPTO_CMAC -e CRYPTO_ECB -e CRYPTO_CBC -e CRYPTO_DES \
+    -m CFG80211 -m MAC80211 \
+    -e WLAN_VENDOR_INTEL -m IWLWIFI -m IWLDVM -m IWLMVM -m IWLMLD \
+    -e WLAN_VENDOR_REALTEK -m RTL8XXXU -m RTW88 \
+    -m RTW88_8822BE -m RTW88_8822BU -m RTW88_8822CE -m RTW88_8822CU \
+    -m RTW88_8723DE -m RTW88_8723DU -m RTW88_8821CE -m RTW88_8821CU \
+    -m RTW88_8812AU -m RTW89 -m RTW89_8851BE -m RTW89_8851BU \
+    -m RTW89_8852AE -m RTW89_8852AU -m RTW89_8852BE -m RTW89_8852BU \
+    -m RTW89_8852BTE -m RTW89_8852CE -m RTW89_8852CU -m RTW89_8922AE \
+    -e WLAN_VENDOR_ATH -m ATH9K -e ATH9K_PCI -m ATH9K_HTC \
+    -m ATH10K -m ATH10K_PCI -m MHI_BUS -m QRTR -m QRTR_MHI -m ATH11K -m ATH11K_PCI \
+    -m ATH12K \
+    -e WLAN_VENDOR_MEDIATEK -m MT7601U -m MT76x0U -m MT76x2U \
+    -m MT7615E -m MT7663U -m MT7921E -m MT7921U -m MT7925E -m MT7925U \
+    -e WLAN_VENDOR_BROADCOM -m BRCMFMAC -e BRCMFMAC_PCIE -e BRCMFMAC_USB
 make O="$KERNEL" olddefconfig >/dev/null
-make O="$KERNEL" -j"${GTC_KERNEL_JOBS:-$(nproc)}" bzImage 2>&1 | tail -2
+make O="$KERNEL" -j"${GTC_KERNEL_JOBS:-$(nproc)}" bzImage modules
+make O="$KERNEL" INSTALL_MOD_PATH="$BUILD/rootfs" INSTALL_MOD_STRIP=1 modules_install
+KERNEL_RELEASE=$(make -s O="$KERNEL" kernelrelease)
+rm -f "$BUILD/rootfs/lib/modules/$KERNEL_RELEASE/build"
+
+step "rootfs image"
+USED=$(du -sB1 "$BUILD/rootfs" | cut -f1)
+SIZE=$((USED + USED / 3 + 512 * 1024 * 1024))
+SIZE=$(( (SIZE / (64 * 1024 * 1024) + 1) * 64 * 1024 * 1024 ))
+rm -f "$BUILD/rootfs.ext4"
+truncate -s "$SIZE" "$BUILD/rootfs.ext4"
+# mkrootfs copies files as the host user (no root here), so the image would
+# store that uid/gid and setuid tools would break for root. unshare -r maps
+# the host user to uid 0 inside the namespace, so the image gets root:root.
+unshare -r mkfs.ext4 -q -F -L GTCROOT -d "$BUILD/rootfs" "$BUILD/rootfs.ext4"
+echo "rootfs.ext4: $(du -h "$BUILD/rootfs.ext4" | cut -f1), $(du -sh "$BUILD/rootfs" | cut -f1) used"
 
 
 step "EFI boot image"

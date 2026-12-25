@@ -1,0 +1,28 @@
+#!/bin/bash
+# ALSA card 0 need not have a usable playback device, or even a PCM at 0.
+# Prefer local speakers/headphones, then other outputs, then HDMI/DisplayPort.
+while read -r _priority card device; do
+    if timeout 2s aplay -q -D "plughw:$card,$device" -t raw -f S16_LE -c 2 -r 48000 /dev/null 2>/dev/null; then
+        cat <<EOF
+# GTC: selected playback device $card,$device
+pcm.!default {
+    type plug
+    slave.pcm "hw:$card,$device"
+}
+ctl.!default {
+    type hw
+    card $card
+}
+EOF
+        exit 0
+    fi
+done < <(
+    awk '/^[0-9]+-[0-9]+:.*playback [1-9]/ {
+        split($1, ids, "-")
+        name = tolower($0)
+        priority = name ~ /hdmi|displayport/ ? 2 : (name ~ /analog|speaker|headphone/ ? 0 : 1)
+        print priority, ids[1]+0, ids[2]+0
+    }' /proc/asound/pcm 2>/dev/null | sort -n -k1,1 -k2,2 -k3,3
+)
+echo "GTC: no se encontró una salida ALSA que se pudiera abrir." >&2
+exit 1

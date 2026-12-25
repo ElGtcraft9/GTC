@@ -65,6 +65,7 @@ pub enum Raw {
         code: u16,
         down: bool,
     },
+    KeyRepeat(u16),
     Rel {
         code: u16,
         value: i32,
@@ -314,7 +315,10 @@ impl Inputs {
                     break;
                 }
                 match ev.type_ {
-                    EV_KEY => out.push(Raw::Key {
+                    EV_KEY if ev.value == 2 && dev.kind == Kind::Keyboard => {
+                        out.push(Raw::KeyRepeat(ev.code));
+                    }
+                    EV_KEY if ev.value != 2 => out.push(Raw::Key {
                         code: ev.code,
                         down: ev.value != 0,
                     }),

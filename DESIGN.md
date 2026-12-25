@@ -80,15 +80,19 @@ del logotipo original.
   (con triángulo en los juegos) y selector con Plants vs. Zombies, Minecraft, Ajustes y
   Energía. La tarjeta enfocada crece de 1,00 a 1,08 en 160 ms con borde blanco
   de 2,5 px; la anterior se encoge a la vez.
-- **Ajustes:** título, rail izquierdo con las seis secciones (Cuenta, Pantalla,
-  Sonido, Control, Red, Acerca de) y panel a la derecha. El rail marca la
+- **Ajustes:** título, rail izquierdo con las siete secciones (Cuenta, Pantalla,
+  Sonido, Control, Red, Bluetooth, Acerca de) y panel a la derecha. El rail marca la
   sección con una barra blanca; al entrar, el foco pasa a las filas del panel.
   - Cuenta: nombre local, botón «Cambiar nombre», UUID offline y archivo de
     ajustes.
   - Pantalla: resolución real detectada, escala y relación de aspecto.
   - Sonido: volumen configurado y barra ajustable.
   - Control: modo activo y dispositivos detectados.
-  - Red: interfaces de `/sys/class/net` con estado y MAC.
+  - Red: búsqueda automática de redes Wi-Fi al abrir el panel, botón para
+    repetirla y resultados ordenados por señal. A la derecha se conservan el
+    estado y la MAC de las interfaces.
+  - Bluetooth: búsqueda y emparejamiento de mandos, con estado y acción de
+    conexión para cada dispositivo.
   - Acerca de: versión del sistema, kernel activo y juego incluido.
 - **Teclado en pantalla:** panel centrado sobre Ajustes atenuado. Filas
   `1234567890`, `qwertyuiop`, `asdfghjklñ`, `zxcvbnm.,-` y fila de teclas

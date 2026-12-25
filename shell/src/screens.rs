@@ -2,7 +2,10 @@
 
 use std::time::Instant;
 
-use crate::app::{App, Screen, Tab, HOME_TILES, KB_ROWS, SETTINGS_TABS, TABS, TOAST_TTL};
+use crate::app::{
+    App, Event, Screen, Tab, TextTarget, BLUETOOTH_TAB, HOME_TILES, KB_ROWS, SETTINGS_TABS, TABS,
+    TOAST_TTL,
+};
 use crate::art;
 use crate::draw::{DRect, Img, Renderer};
 use crate::installer::{self, Installer, State as InstState};
@@ -134,6 +137,21 @@ fn top_bar(app: &App, r: &mut Renderer) {
     r.text_right(&app.date, clock_right, 52.0, 14.0, Face::Regular, TEXT_2);
     let clock_right = clock_right - date_w - 18.0;
     r.text_right(&app.clock, clock_right, 52.0, 17.0, Face::SemiBold, TEXT);
+    if let Some(battery) = app.battery {
+        let end = clock_right - r.measure(&app.clock, 17.0, Face::SemiBold) - 22.0;
+        let label = battery.percent.map_or("—".into(), |percent| format!("{percent} %"));
+        r.text_right(&label, end, 52.0, 17.0, Face::SemiBold, TEXT);
+        let x = end - r.measure(&label, 17.0, Face::SemiBold) - 40.0;
+        r.round_stroke(DRect::new(x, 38.0, 28.0, 14.0), 3.0, 1.5, TEXT);
+        r.rect(DRect::new(x + 29.0, 42.0, 3.0, 6.0), TEXT);
+        if let Some(percent) = battery.percent {
+            r.round_rect(DRect::new(x + 3.0, 41.0, 22.0 * f32::from(percent) / 100.0, 8.0), 1.0, TEXT);
+        }
+        if battery.charging {
+            r.polygon(&[(x - 4.0, 37.0), (x - 12.0, 46.0), (x - 7.0, 46.0),
+                (x - 10.0, 53.0), (x - 1.0, 43.0), (x - 6.0, 43.0)], TEXT);
+        }
+    }
 }
 
 fn hints(r: &mut Renderer, items: &[(&str, &str)], cap_y: f32) {
@@ -338,11 +356,35 @@ fn control_row(idx: usize) -> DRect {
     DRect::new(PX - 16.0, 288.0 + idx as f32 * 80.0, 1392.0, 72.0)
 }
 
+fn connection_row(idx: usize, items: usize, width: f32) -> DRect {
+    if idx == 0 {
+        DRect::new(PX, 272.0, 256.0, 56.0)
+    } else if idx <= items {
+        DRect::new(PX, 390.0 + (idx - 1) as f32 * 60.0, width, 52.0)
+    } else {
+        DRect::new(PX, 896.0, 224.0, 48.0)
+    }
+}
+
+fn wifi_row(app: &App, idx: usize) -> DRect {
+    connection_row(idx, app.wifi_networks().len(), 800.0)
+}
+
+fn bluetooth_row(app: &App, idx: usize) -> DRect {
+    connection_row(idx, app.bluetooth_devices().len(), 1360.0)
+}
+
+fn connection_action(row: DRect) -> DRect {
+    DRect::new(row.x + row.w - 172.0, row.y + 5.0, 162.0, 42.0)
+}
+
 fn settings_row_rect(app: &App, idx: usize) -> Option<DRect> {
     match (app.settings_tab, idx) {
         (0, 0) => Some(account_button()),
         (2, 0) => Some(DRect::new(PX - 16.0, 412.0, 732.0, 54.0)),
         (3, 0..=2) => Some(control_row(idx)),
+        (4, _) => Some(wifi_row(app, idx)),
+        (BLUETOOTH_TAB, _) => Some(bluetooth_row(app, idx)),
         _ => None,
     }
 }
@@ -455,30 +497,107 @@ fn settings(app: &App, r: &mut Renderer) {
                 28.0,
             );
         }
-        4 => {
-            r.text("Interfaz / estado", PX, 296.0, 19.0, Face::Medium, TEXT_2);
-            r.text("MAC", PX + 360.0, 296.0, 19.0, Face::Medium, TEXT_2);
-            match interfaces() {
-                Ok(entries) if entries.is_empty() => {
-                    r.text("Sin interfaces", PX, 360.0, 20.0, Face::Regular, TEXT);
-                }
-                Ok(entries) => {
-                    for (i, (name, mac)) in entries.iter().enumerate() {
-                        let y = 360.0 + i as f32 * 56.0;
-                        r.text(name, PX, y, 24.0, Face::SemiBold, TEXT);
-                        r.text(mac, PX + 360.0, y, 18.0, Face::Regular, TEXT_2);
-                    }
-                }
-                Err(_) => {
-                    r.text("Interfaces no disponibles", PX, 360.0, 20.0, Face::Regular, TEXT);
-                }
-            }
-        }
+        4 => network_settings(app, r),
+        BLUETOOTH_TAB => bluetooth_settings(app, r),
         _ => {
             let kernel = std::fs::read_to_string("/proc/sys/kernel/osrelease");
             fact(r, PX, 296.0, "Sistema", "GTC 1.0");
             fact(r, PX, 382.0, "Kernel Linux", kernel.as_deref().unwrap_or("N/D").trim());
             fact(r, PX, 468.0, "Juego incluido", "Minecraft 26.4.1");
+        }
+    }
+}
+
+fn bluetooth_settings(app: &App, r: &mut Renderer) {
+    let focus = app.focus_row();
+    pill(r, bluetooth_row(app, 0), "Buscar dispositivos", focus == Some(0), false);
+    r.text(&app.bluetooth.status, PX, 370.0, 22.0, Face::Medium, TEXT_2);
+    let devices = app.bluetooth_devices();
+    for (i, device) in devices.iter().enumerate() {
+        let row = bluetooth_row(app, i + 1);
+        if focus == Some(i + 1) {
+            r.round_rect(row, RADIUS, rgba(0xFFFFFF, 16));
+            r.round_stroke(row, RADIUS, 2.0, FOCUS);
+        }
+        let (status, action) = if device.connected {
+            ("Conectado", "Desconectar")
+        } else if device.paired {
+            ("Emparejado", "Conectar")
+        } else {
+            ("Disponible", "Emparejar")
+        };
+        let y = row.y + 34.0;
+        r.text(&device.name, row.x + 16.0, row.y + 23.0, 20.0, Face::SemiBold, TEXT);
+        r.text(&device.address, row.x + 16.0, row.y + 44.0, 16.0, Face::Medium, TEXT_2);
+        r.text(status, row.x + row.w - 376.0, y, 18.0, Face::Medium, TEXT_2);
+        pill(r, connection_action(row), action, focus == Some(i + 1), false);
+        r.rect(DRect::new(row.x, row.y + 55.0, row.w, 1.0), rgba(0xFFFFFF, 22));
+    }
+    if app.bluetooth_pages() > 1 {
+        let index = devices.len() + 1;
+        let button = bluetooth_row(app, index);
+        pill(r, button, "Página siguiente", focus == Some(index), false);
+        let page = format!("{} de {}", app.bluetooth_page + 1, app.bluetooth_pages());
+        r.text(&page, button.x + button.w + 24.0, 927.0, 18.0, Face::Medium, TEXT_2);
+    }
+}
+
+fn network_settings(app: &App, r: &mut Renderer) {
+    use crate::wifi::Security;
+
+    let focus = app.focus_row();
+    pill(r, wifi_row(app, 0), "Buscar redes Wi-Fi", focus == Some(0), false);
+    r.text(app.wifi.status, PX, 370.0, 22.0, Face::Medium, TEXT_2);
+
+    let networks = app.wifi_networks();
+    for (i, network) in networks.iter().enumerate() {
+        let row = wifi_row(app, i + 1);
+        let focused = focus == Some(i + 1);
+        if focused {
+            r.round_rect(row, RADIUS, rgba(0xFFFFFF, 16));
+            r.round_stroke(row, RADIUS, 2.0, FOCUS);
+        }
+        let security = match network.security {
+            Security::Open => "Abierta",
+            Security::Password => "Con contraseña",
+            Security::Other => "Empresarial",
+        };
+        let state = if network.connected { "Conectada" } else { security };
+        let info = format!("{state}  ·  {} dBm", network.signal / 100);
+        r.set_clip(Some(DRect::new(row.x + 16.0, row.y, row.w - 210.0, row.h)));
+        r.text(&network.ssid, row.x + 16.0, row.y + 23.0, 20.0, Face::SemiBold, TEXT);
+        r.text(&info, row.x + 16.0, row.y + 44.0, 16.0, Face::Medium, TEXT_2);
+        r.set_clip(None);
+        r.rect(DRect::new(row.x, row.y + 55.0, row.w, 1.0), rgba(0xFFFFFF, 22));
+        let action = if network.connected { "Desconectar" } else { "Conectar" };
+        if network.security != Security::Other || network.connected {
+            pill(r, connection_action(row), action, focused, false);
+        }
+    }
+    if app.wifi_pages() > 1 {
+        let index = networks.len() + 1;
+        let button = wifi_row(app, index);
+        pill(r, button, "Página siguiente", focus == Some(index), false);
+        let page = format!("{} de {}", app.wifi_page + 1, app.wifi_pages());
+        r.text(&page, button.x + button.w + 24.0, 927.0, 18.0, Face::Medium, TEXT_2);
+    }
+
+    let x = PX + 848.0;
+    r.text("Interfaz / estado", x, 308.0, 19.0, Face::Medium, TEXT_2);
+    r.text("MAC", x + 320.0, 308.0, 19.0, Face::Medium, TEXT_2);
+    match interfaces() {
+        Ok(entries) if entries.is_empty() => {
+            r.text("Sin interfaces", x, 368.0, 20.0, Face::Regular, TEXT);
+        }
+        Ok(entries) => {
+            for (i, (name, mac)) in entries.iter().take(11).enumerate() {
+                let y = 368.0 + i as f32 * 56.0;
+                r.text(name, x, y, 20.0, Face::SemiBold, TEXT);
+                r.text(mac, x + 320.0, y, 18.0, Face::Regular, TEXT_2);
+            }
+        }
+        Err(_) => {
+            r.text("Interfaces no disponibles", x, 368.0, 20.0, Face::Regular, TEXT);
         }
     }
 }
@@ -524,29 +643,79 @@ fn settings_hints(app: &App, r: &mut Renderer) {
     hints(r, h, DESIGN_H - 44.0);
 }
 
+const FIELD_ACCEPT: DRect = DRect::new(1068.0, 594.0, 218.0, 52.0);
+const FIELD_CANCEL: DRect = DRect::new(888.0, 594.0, 164.0, 52.0);
+
 fn keyboard(app: &App, kb: &crate::app::Keyboard, r: &mut Renderer) {
-    let panel = DRect::new(560.0, 536.0, 800.0, 544.0);
+    let show_keys = app.console_mode() && !kb.is_confirmation();
+    let panel = if show_keys {
+        DRect::new(560.0, 536.0, 800.0, 544.0)
+    } else {
+        DRect::new(560.0, 376.0, 800.0, 308.0)
+    };
     r.round_rect(panel, RADIUS, rgb(0x0E1118));
     r.round_stroke(panel, RADIUS, 1.0, rgba(0xFFFFFF, 40));
 
-    let (key, gap) = (58.0f32, 8.0f32);
-    let panel_w = 10.0 * key + 9.0 * gap;
-    let x0 = (DESIGN_W - panel_w) / 2.0;
-    let field = DRect::new(x0, 594.0, panel_w, 58.0);
-    r.text("Nombre de usuario", x0, 578.0, 14.0, Face::Medium, TEXT_2);
+    let (title, action, masked) = match &kb.target {
+        TextTarget::Username => ("Nombre de usuario".to_owned(), "Guardar", false),
+        TextTarget::Wifi(network) => (format!("Contraseña de {}", network.ssid), "Conectar", true),
+        TextTarget::BluetoothPin(_) => ("PIN del dispositivo Bluetooth".into(), "Emparejar", false),
+        TextTarget::BluetoothPasskey(_) => ("Código del dispositivo Bluetooth".into(), "Emparejar", false),
+        TextTarget::BluetoothConfirm(..) => ("Confirma el código Bluetooth".into(), "Confirmar", false),
+    };
+    let field = DRect::new(634.0, if show_keys { 594.0 } else { 472.0 }, 652.0, 58.0);
+    r.set_clip(Some(DRect::new(field.x, panel.y, field.w, 110.0)));
+    r.text(&title, field.x, field.y - 16.0, if show_keys { 20.0 } else { 27.0 }, Face::SemiBold, TEXT);
+    r.set_clip(None);
+
+    if let TextTarget::BluetoothConfirm(code, _) = &kb.target {
+        r.text(&format!("{code:06}"), field.x, 520.0, 46.0, Face::SemiBold, TEXT);
+        r.text("Confirma si aparece el mismo código en el otro dispositivo.", field.x, 560.0, 19.0, Face::Medium, TEXT_2);
+        if app.console_mode() {
+            hints(r, &[("A", "Confirmar"), ("B", "Cancelar")], 610.0);
+        } else {
+            pill(r, FIELD_CANCEL, "Cancelar", false, false);
+            pill(r, FIELD_ACCEPT, action, false, true);
+        }
+        return;
+    }
+
     r.round_rect(field, RADIUS, rgba(0xFFFFFF, 26));
     r.round_stroke(field, RADIUS, 2.0, FOCUS);
 
     // Text with its tail visible when it overflows, plus a blinking cursor.
-    let tw = r.measure(&kb.text, 26.0, Face::Medium);
+    let text = if let Some(digits) = &kb.unicode {
+        format!("U+{digits}")
+    } else if masked {
+        "•".repeat(kb.text.chars().count())
+    } else {
+        kb.text.clone()
+    };
+    let tw = r.measure(&text, 26.0, Face::Medium);
     let over = (tw - (field.w - 36.0)).max(0.0);
     let tx = field.x + 18.0 - over;
     r.set_clip(Some(DRect::new(field.x + 6.0, field.y, field.w - 12.0, field.h)));
-    r.text(&kb.text, tx, field.y + 39.0, 26.0, Face::Medium, TEXT);
-    if (kb.opened.elapsed().as_millis() / 500) % 2 == 0 {
+    r.text(&text, tx, field.y + 39.0, 26.0, Face::Medium, TEXT);
+    if kb.caret {
         r.rect(DRect::new(tx + tw + 3.0, field.y + 14.0, 2.0, 30.0), FOCUS);
     }
     r.set_clip(None);
+
+    if !show_keys {
+        let help = if kb.unicode.is_some() {
+            "Escribe el código hexadecimal y pulsa Enter."
+        } else { match kb.target {
+            TextTarget::Username => "De 1 a 16 letras sin tilde, números o _.",
+            TextTarget::Wifi(_) => "Alt + Mayús: distribución  ·  Ctrl + Mayús + U: carácter Unicode",
+            TextTarget::BluetoothPin(_) => "Escribe el PIN que indica el dispositivo.",
+            TextTarget::BluetoothPasskey(_) => "Escribe el código numérico que indica el dispositivo.",
+            TextTarget::BluetoothConfirm(..) => unreachable!(),
+        }};
+        r.text(help, field.x, 561.0, 18.0, Face::Medium, TEXT_2);
+        pill(r, FIELD_CANCEL, "Cancelar", false, false);
+        pill(r, FIELD_ACCEPT, if kb.unicode.is_some() { "Insertar" } else { action }, false, true);
+        return;
+    }
 
     // The keys: four character rows and one row of wide special keys.
     for row in 0..=KB_ROWS.len() {
@@ -832,7 +1001,7 @@ pub fn hover(app: &mut App, x: f32, y: f32) -> bool {
             }
             false
         }
-        Screen::Keyboard(kb) => {
+        Screen::Keyboard(kb) if app.console_mode() && !kb.is_confirmation() => {
             for row in 0..=KB_ROWS.len() {
                 for col in 0..crate::app::Keyboard::row_len(row) {
                     let (kx, ky, kw, kh) = kb.key_rect(row, col);
@@ -921,6 +1090,14 @@ pub fn hit(app: &mut App, x: f32, y: f32) -> bool {
             false
         }
         Screen::Keyboard(kb) => {
+            if !app.console_mode() || kb.is_confirmation() {
+                if FIELD_ACCEPT.contains(x, y) {
+                    app.handle(Event::Accept);
+                } else if FIELD_CANCEL.contains(x, y) {
+                    app.handle(Event::Back);
+                }
+                return false;
+            }
             for row in 0..=KB_ROWS.len() {
                 for col in 0..crate::app::Keyboard::row_len(row) {
                     let (kx, ky, kw, kh) = kb.key_rect(row, col);

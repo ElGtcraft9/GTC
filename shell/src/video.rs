@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use crate::fb::Fb;
 
 const INTRO_PATH: &str = "/usr/share/gtc/boot-intro.mp4";
+const AUDIO_LOG: &str = "/var/log/gtc/audio.log";
 
 pub fn play_intro(fb: &mut Fb, volume: u8) {
     let mut video = Video::decode(INTRO_PATH, fb.w, fb.h, false);
@@ -21,12 +22,19 @@ pub fn play_intro(fb: &mut Fb, volume: u8) {
     // Keep audio independent: unavailable ALSA output must not stop the picture.
     let mut audio = (volume > 0)
         .then(|| {
-            ffmpeg()
+            let mut command = ffmpeg();
+            if let Ok(log) = std::fs::OpenOptions::new().create(true).append(true).open(AUDIO_LOG) {
+                command.stderr(Stdio::from(log));
+            } else {
+                command.stderr(Stdio::inherit());
+            }
+            command
                 .args([
-                    "-re", "-i", INTRO_PATH, "-vn", "-ac", "2", "-ar", "48000", "-f", "alsa",
-                    "default",
+                    "-re", "-i", INTRO_PATH, "-map", "0:a:0", "-c:a", "pcm_s16le", "-ac", "2",
+                    "-ar", "48000", "-f", "alsa", "default",
                 ])
                 .spawn()
+                .inspect_err(|err| eprintln!("GTC: no se pudo iniciar el audio de la cinemática: {err}"))
                 .ok()
         })
         .flatten();

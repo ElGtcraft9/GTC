@@ -58,20 +58,34 @@ fi
 if [ -x /usr/bin/gtc-volume ]; then
     /usr/bin/gtc-volume 70 >/dev/null 2>&1 || true
 fi
+mkdir -p /etc/alsa/conf.d
+alsa_default=/etc/alsa/conf.d/zz-gtc-default.conf
+if bash /usr/bin/gtc-audio-default > "$alsa_default.tmp" 2> /var/log/gtc/audio.log; then
+    mv -f "$alsa_default.tmp" "$alsa_default"
+    head -n 1 "$alsa_default" >> /var/log/gtc/audio.log
+else
+    rm -f "$alsa_default.tmp" "$alsa_default"
+fi
 
 # Bring up interfaces and start DHCP in the background.
 ip link set lo up 2>/dev/null || true
 for f in /sys/class/net/*; do
     n=$(basename "$f")
-    [ "$n" = lo ] && continue
+    { [ "$n" = lo ] || [ -e "$f/phy80211" ]; } && continue
     ip link set "$n" up 2>/dev/null
 done
 dhcpcd -q -b 2>/dev/null || true
 
 # D-Bus and Bluetooth, for wireless controllers.
-dbus-daemon --system --fork >/dev/null 2>&1 || true
+if ! dbus-uuidgen --get=/etc/machine-id >/dev/null 2>&1; then
+    dbus-uuidgen > /etc/machine-id
+fi
+dbus-daemon --system --fork > /var/log/gtc/dbus.log 2>&1 || true
+mkdir -m 0700 -p /var/lib/iwd
+rfkill unblock wifi >/dev/null 2>&1 || true
+/usr/lib/iwd/iwd > /var/log/gtc/wifi.log 2>&1 &
 rfkill unblock bluetooth >/dev/null 2>&1 || true
-/usr/lib/bluetooth/bluetoothd --background >/dev/null 2>&1 || true
+/usr/lib/bluetooth/bluetoothd --nodetach > /var/log/gtc/bluetooth.log 2>&1 &
 
 # seatd gives the kiosk compositor its DRM and input devices.
 seatd -u root -g root -l error >/dev/null 2>&1 &

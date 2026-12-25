@@ -7,6 +7,7 @@
 use std::time::{Duration, Instant};
 
 use crate::input::{self, Raw};
+use crate::{battery::Battery, bluetooth, keymap::Keymap, wifi};
 use crate::session::Game;
 use crate::settings::Settings;
 use crate::theme::{DESIGN_H, DESIGN_W};
@@ -42,6 +43,7 @@ pub enum Event {
     TabPrev,
     TabNext,
     Char(char),
+    UnicodeStart,
     Backspace,
     MouseMove(f32, f32),
     Click,
@@ -75,26 +77,57 @@ pub const HOME_TILES: [&str; 5] = ["Plants vs. Zombies", "Minecraft", "Roblox", 
 /// The on-screen keyboard, same rows and keys as the reference keyboard.
 /// Row 4 holds the wide special keys.
 pub const KB_ROWS: [&str; 4] = ["1234567890", "qwertyuiop", "asdfghjklñ", "zxcvbnm.,-"];
-pub const KB_SPECIALS: [&str; 4] = ["Mayús", "Espacio", "Borrar", "Aceptar"];
+const KB_SYMBOLS: [&str; 4] = ["!@#$%^&*()", "_+={}[]\\|~", ":;\"'<>?/`á", "éíóúüñ¿¡€¬"];
+pub const KB_SPECIALS: [&str; 5] = ["Mayús", "Símbolos", "Espacio", "Borrar", "Aceptar"];
 pub const KB_MAX: usize = 16;
+
+pub enum TextTarget {
+    Username,
+    Wifi(wifi::Network),
+    BluetoothPin(async_channel::Sender<String>),
+    BluetoothPasskey(async_channel::Sender<String>),
+    BluetoothConfirm(u32, async_channel::Sender<String>),
+}
 
 pub struct Keyboard {
     pub text: String,
+    pub target: TextTarget,
     pub shift: bool,
+    symbols: bool,
     pub row: usize,
     pub col: usize,
     pub opened: Instant,
+    pub caret: bool,
+    pub unicode: Option<String>,
 }
 
 impl Keyboard {
     pub fn new(text: String) -> Self {
         Self {
             text,
+            target: TextTarget::Username,
             shift: false,
+            symbols: false,
             row: 1,
             col: 0,
             opened: Instant::now(),
+            caret: true,
+            unicode: None,
         }
+    }
+
+    fn for_target(target: TextTarget) -> Self {
+        Self { target, ..Self::new(String::new()) }
+    }
+
+    pub fn is_confirmation(&self) -> bool {
+        matches!(self.target, TextTarget::BluetoothConfirm(..))
+    }
+
+    fn character(&self, row: usize, col: usize) -> Option<char> {
+        let rows = if self.symbols { &KB_SYMBOLS } else { &KB_ROWS };
+        let c = rows.get(row)?.chars().nth(col)?;
+        Some(if self.shift { c.to_uppercase().next().unwrap_or(c) } else { c })
     }
 
     pub fn row_len(row: usize) -> usize {
@@ -107,19 +140,21 @@ impl Keyboard {
 
     pub fn key_label(&self, row: usize, col: usize) -> String {
         if row < KB_ROWS.len() {
-            let c = KB_ROWS[row].chars().nth(col).unwrap_or(' ');
-            if self.shift {
-                c.to_uppercase().collect()
-            } else {
-                c.to_string()
-            }
+            self.character(row, col).unwrap_or(' ').to_string()
         } else {
             KB_SPECIALS[col.min(KB_SPECIALS.len() - 1)].to_string()
         }
     }
 
     fn write(&mut self, c: char) {
-        if self.text.chars().count() < KB_MAX {
+        let allowed = match self.target {
+            TextTarget::Username => self.text.len() < KB_MAX && (c.is_ascii_alphanumeric() || c == '_'),
+            TextTarget::Wifi(_) => self.text.len() + c.len_utf8() <= 63 && !c.is_control(),
+            TextTarget::BluetoothPin(_) => self.text.len() + c.len_utf8() <= 16 && !c.is_control(),
+            TextTarget::BluetoothPasskey(_) => self.text.len() < 6 && c.is_ascii_digit(),
+            TextTarget::BluetoothConfirm(..) => false,
+        };
+        if allowed {
             self.text.push(c);
         }
     }
@@ -127,12 +162,7 @@ impl Keyboard {
     /// Presses the focused key. `Some(true)` means "accept".
     fn press(&mut self, row: usize, col: usize) -> Option<bool> {
         if row < KB_ROWS.len() {
-            if let Some(c) = KB_ROWS[row].chars().nth(col) {
-                let c = if self.shift {
-                    c.to_uppercase().next().unwrap_or(c)
-                } else {
-                    c
-                };
+            if let Some(c) = self.character(row, col) {
                 self.shift = false;
                 self.write(c);
             }
@@ -140,11 +170,12 @@ impl Keyboard {
         }
         match col {
             0 => self.shift = !self.shift,
-            1 => {
+            1 => self.symbols = !self.symbols,
+            2 => {
                 self.shift = false;
                 self.write(' ');
             }
-            2 => {
+            3 => {
                 self.shift = false;
                 self.text.pop();
             }
@@ -199,7 +230,7 @@ impl Keyboard {
         }
         if c == ' ' {
             self.row = KB_ROWS.len();
-            self.col = 1;
+            self.col = 2;
         }
     }
 
@@ -213,20 +244,23 @@ impl Keyboard {
         if row < KB_ROWS.len() {
             (x0 + col as f32 * (key + gap), y, key, key)
         } else {
-            let w = (panel_w - 3.0 * gap) / 4.0;
+            let w = (panel_w - (KB_SPECIALS.len() - 1) as f32 * gap) / KB_SPECIALS.len() as f32;
             (x0 + col as f32 * (w + gap), y, w, key)
         }
     }
 }
 
-pub const SETTINGS_TABS: [&str; 6] = [
+pub const SETTINGS_TABS: [&str; 7] = [
     "Cuenta",
     "Pantalla",
     "Sonido",
     "Control",
     "Red",
+    "Bluetooth",
     "Acerca de",
 ];
+pub const BLUETOOTH_TAB: usize = 5;
+pub const BLUETOOTH_PAGE_SIZE: usize = 8;
 
 #[derive(Clone, Debug)]
 pub struct Toast {
@@ -236,6 +270,7 @@ pub struct Toast {
 }
 
 pub const TOAST_TTL: Duration = Duration::from_secs(4);
+pub const WIFI_PAGE_SIZE: usize = 8;
 
 pub struct App {
     pub screen: Screen,
@@ -252,8 +287,16 @@ pub struct App {
     /// The display's pixel size, for Ajustes › Pantalla.
     pub screen_size: (u32, u32),
     pub settings: Settings,
+    pub wifi: wifi::Wifi,
+    pub wifi_page: usize,
+    wifi_visible: bool,
+    pub bluetooth: crate::bluetooth::Bluetooth,
+    pub bluetooth_page: usize,
+    bluetooth_visible: bool,
     pub clock: String,
     pub date: String,
+    pub battery: Option<Battery>,
+    battery_poll: Instant,
     pub pad: Option<String>,
     /// Whether evdev currently has a keyboard and a mouse/tablet.
     pub has_keyboard: bool,
@@ -269,6 +312,7 @@ pub struct App {
     hat_x: i8,
     hat_y: i8,
     shift: bool,
+    keymap: Option<Keymap>,
 }
 
 impl App {
@@ -286,8 +330,16 @@ impl App {
             mouse: (DESIGN_W * 0.5, DESIGN_H * 0.5),
             screen_size: (1920, 1080),
             settings,
+            wifi: wifi::Wifi::new(),
+            wifi_page: 0,
+            wifi_visible: false,
+            bluetooth: crate::bluetooth::Bluetooth::new(),
+            bluetooth_page: 0,
+            bluetooth_visible: false,
             clock,
             date,
+            battery: None,
+            battery_poll: Instant::now(),
             pad: None,
             has_keyboard: true,
             has_mouse: true,
@@ -301,6 +353,7 @@ impl App {
             hat_x: 0,
             hat_y: 0,
             shift: false,
+            keymap: Keymap::new(),
         }
     }
 
@@ -336,8 +389,44 @@ impl App {
                 ("Teclado y ratón", RowKind::Status),
                 ("Mando conectado", RowKind::Pad),
             ],
+            4 => {
+                let mut rows = vec![("Buscar redes Wi-Fi", RowKind::WifiScan)];
+                rows.extend(self.wifi_networks().iter().map(|_| ("Red", RowKind::WifiNetwork)));
+                if self.wifi_pages() > 1 {
+                    rows.push(("Página siguiente", RowKind::WifiNextPage));
+                }
+                rows
+            }
+            BLUETOOTH_TAB => {
+                let mut rows = vec![("Buscar dispositivos", RowKind::BluetoothScan)];
+                rows.extend(self.bluetooth_devices().iter().map(|_| ("Dispositivo", RowKind::BluetoothDevice)));
+                if self.bluetooth_pages() > 1 {
+                    rows.push(("Página siguiente", RowKind::BluetoothNextPage));
+                }
+                rows
+            }
             _ => vec![],
         }
+    }
+
+    pub fn bluetooth_pages(&self) -> usize {
+        self.bluetooth.devices.len().div_ceil(BLUETOOTH_PAGE_SIZE)
+    }
+
+    pub fn bluetooth_devices(&self) -> &[crate::bluetooth::Device] {
+        let start = self.bluetooth_page * BLUETOOTH_PAGE_SIZE;
+        let end = (start + BLUETOOTH_PAGE_SIZE).min(self.bluetooth.devices.len());
+        &self.bluetooth.devices[start..end]
+    }
+
+    pub fn wifi_pages(&self) -> usize {
+        self.wifi.networks.len().div_ceil(WIFI_PAGE_SIZE)
+    }
+
+    pub fn wifi_networks(&self) -> &[wifi::Network] {
+        let start = (self.wifi_page * WIFI_PAGE_SIZE).min(self.wifi.networks.len());
+        let end = (start + WIFI_PAGE_SIZE).min(self.wifi.networks.len());
+        &self.wifi.networks[start..end]
     }
 
     pub fn focus_row(&self) -> Option<usize> {
@@ -418,7 +507,20 @@ impl App {
         let mut out = Vec::new();
         let typing = matches!(self.screen, Screen::Keyboard(_));
         match raw {
+            Raw::KeyRepeat(code) if typing => {
+                if code == input::KEY_BACKSPACE {
+                    out.push(Event::Backspace);
+                } else if let Some(keymap) = &mut self.keymap {
+                    out.extend(keymap.text(code, true).chars().filter(|c| !c.is_control()).map(Event::Char));
+                }
+            }
+            Raw::KeyRepeat(_) => {}
             Raw::Key { code, down } => {
+                if code < 256 {
+                    if let Some(keymap) = &mut self.keymap {
+                        keymap.update(code, down);
+                    }
+                }
                 // Shift state for physical typing.
                 if code == input::KEY_LEFTSHIFT || code == input::KEY_RIGHTSHIFT {
                     self.shift = down;
@@ -440,22 +542,22 @@ impl App {
                 if !down {
                     return out;
                 }
-                // While the on-screen keyboard is open, a physical keyboard
-                // types characters (even Q/E/I/F, which are shortcuts elsewhere).
-                if typing {
-                    if let Some(mut c) = char_of(code) {
-                        if self.shift {
-                            c = c.to_ascii_uppercase();
-                        }
-                        out.push(Event::Char(c));
+                if typing && code < 256 && !matches!(code,
+                    input::KEY_ENTER | input::KEY_KPENTER | input::KEY_BACKSPACE | input::KEY_ESC
+                ) {
+                    if let Some(keymap) = self.keymap.as_mut().filter(|map| map.unicode_shortcut(code)) {
+                        keymap.reset_compose();
+                        out.push(Event::UnicodeStart);
                         return out;
                     }
+                    out.extend(self.key_text(code, true));
+                    return out;
                 }
                 match code {
-                    input::BTN_SOUTH | input::BTN_START | input::KEY_KPENTER => {
+                    input::BTN_SOUTH | input::BTN_START => {
                         out.push(Event::Confirm)
                     }
-                    input::KEY_ENTER => out.push(if typing {
+                    input::KEY_ENTER | input::KEY_KPENTER => out.push(if typing {
                         Event::Accept
                     } else {
                         Event::Confirm
@@ -478,14 +580,8 @@ impl App {
                     input::KEY_F => out.push(Event::Favorite),
                     input::BTN_LEFT => out.push(Event::Click),
                     input::BTN_RIGHT => out.push(Event::RightClick),
-                    _ => {
-                        if let Some(mut c) = char_of(code) {
-                            if self.shift {
-                                c = c.to_ascii_uppercase();
-                            }
-                            out.push(Event::Char(c));
-                        }
-                    }
+                    _ if code < 256 => out.extend(self.key_text(code, false)),
+                    _ => {}
                 }
             }
             Raw::Rel { code, value } => match code {
@@ -545,8 +641,86 @@ impl App {
         out
     }
 
+    fn key_text(&mut self, code: u16, typing: bool) -> Vec<Event> {
+        let text = match &mut self.keymap {
+            Some(keymap) => keymap.text(code, typing),
+            None => char_of(code).map(|c| if self.shift { c.to_ascii_uppercase() } else { c })
+                .into_iter().collect(),
+        };
+        text.chars().filter(|c| !c.is_control()).map(Event::Char).collect()
+    }
+
+    fn open_field(&mut self, keyboard: Keyboard) {
+        if let Some(keymap) = &mut self.keymap {
+            keymap.reset_compose();
+        }
+        self.screen = Screen::Keyboard(keyboard);
+        self.dirty = true;
+    }
+
     pub fn tick(&mut self, now: Instant) {
         self.update_clock();
+        if now >= self.battery_poll {
+            self.battery_poll = now + Duration::from_secs(5);
+            let battery = crate::battery::read();
+            self.dirty |= self.battery != battery;
+            self.battery = battery;
+        }
+        let wifi_visible = matches!(self.screen, Screen::Settings | Screen::Keyboard(_)) && self.settings_tab == 4;
+        if wifi_visible && !self.wifi_visible {
+            self.wifi.start(wifi::Action::Scan);
+            self.dirty = true;
+        }
+        self.wifi_visible = wifi_visible;
+        if self.wifi.poll() {
+            if self.wifi_page >= self.wifi_pages() {
+                self.wifi_page = 0;
+            }
+            if wifi_visible {
+                self.settings_item = self.settings_item.min(self.settings_rows().len() - 1);
+            }
+            self.dirty |= wifi_visible;
+        }
+        let bluetooth_visible = matches!(self.screen, Screen::Settings | Screen::Keyboard(_))
+            && self.settings_tab == BLUETOOTH_TAB;
+        if bluetooth_visible && !self.bluetooth_visible {
+            self.bluetooth.start(crate::bluetooth::Action::List);
+            self.dirty = true;
+        }
+        self.bluetooth_visible = bluetooth_visible;
+        if self.bluetooth.poll() {
+            if bluetooth_visible && matches!(self.screen, Screen::Keyboard(_)) {
+                self.screen = Screen::Settings;
+            }
+            if self.bluetooth_page >= self.bluetooth_pages() {
+                self.bluetooth_page = 0;
+            }
+            if bluetooth_visible {
+                self.settings_item = self.settings_item.min(self.settings_rows().len() - 1);
+                self.dirty = true;
+            }
+        }
+        while let Ok(prompt) = self.bluetooth.prompts.try_recv() {
+            if !bluetooth_visible || !self.bluetooth.busy() {
+                continue;
+            }
+            let target = match prompt {
+                bluetooth::Prompt::Pin(reply) => TextTarget::BluetoothPin(reply),
+                bluetooth::Prompt::Passkey(reply) => TextTarget::BluetoothPasskey(reply),
+                bluetooth::Prompt::Confirm(code, reply) => TextTarget::BluetoothConfirm(code, reply),
+                bluetooth::Prompt::Display(message) => {
+                    self.bluetooth.status = message;
+                    self.dirty = true;
+                    continue;
+                }
+            };
+            self.open_field(Keyboard::for_target(target));
+        }
+        if let Screen::Keyboard(kb) = &mut self.screen {
+            let caret = kb.opened.elapsed().as_millis() % 1000 < 500;
+            self.dirty |= caret != kb.caret;
+            kb.caret = caret;
+        }
         if now.duration_since(self.home_anim) < Duration::from_millis(220) {
             self.dirty = true;
         }
@@ -726,7 +900,7 @@ impl App {
                     match self.settings_rows().get(self.settings_item).map(|r| r.1) {
                         Some(RowKind::Button) => {
                             let text = self.settings.username.clone();
-                            self.screen = Screen::Keyboard(Keyboard::new(text));
+                            self.open_field(Keyboard::new(text));
                         }
                         Some(RowKind::Pad) => {
                             let text = self
@@ -734,6 +908,33 @@ impl App {
                                 .clone()
                                 .unwrap_or_else(|| "Ningún mando detectado".to_owned());
                             self.toast(text);
+                        }
+                        Some(RowKind::WifiScan) => {
+                            self.wifi.start(wifi::Action::Scan);
+                            self.wifi_page = 0;
+                        }
+                        Some(RowKind::WifiNetwork) if !self.wifi.busy() => {
+                            let network = self.wifi_networks()[self.settings_item - 1].clone();
+                            if network.connected || network.security == wifi::Security::Open {
+                                self.wifi.start(wifi::Action::Toggle(network, None));
+                            } else if network.security == wifi::Security::Password {
+                                self.open_field(Keyboard::for_target(TextTarget::Wifi(network)));
+                            } else {
+                                self.error_toast("Esta red requiere autenticación empresarial.");
+                            }
+                        }
+                        Some(RowKind::WifiNextPage) => {
+                            self.wifi_page = (self.wifi_page + 1) % self.wifi_pages();
+                            self.settings_item = self.settings_rows().len() - 1;
+                        }
+                        Some(RowKind::BluetoothScan) => self.bluetooth.start(crate::bluetooth::Action::Scan),
+                        Some(RowKind::BluetoothDevice) => {
+                            let device = self.bluetooth_devices()[self.settings_item - 1].clone();
+                            self.bluetooth.start(crate::bluetooth::Action::Toggle(device));
+                        }
+                        Some(RowKind::BluetoothNextPage) => {
+                            self.bluetooth_page = (self.bluetooth_page + 1) % self.bluetooth_pages();
+                            self.settings_item = self.settings_rows().len() - 1;
                         }
                         _ => {}
                     }
@@ -745,7 +946,8 @@ impl App {
                     1 => "Resolución de /dev/fb0",
                     2 => "Volumen configurado de ALSA",
                     3 => "El modo Consola se activa al conectar un mando",
-                    4 => "Estado y MAC de las interfaces de red",
+                    4 => "Busca redes Wi-Fi cercanas y consulta las interfaces de red",
+                    BLUETOOTH_TAB => "Pon el mando en modo de emparejamiento y selecciónalo después de buscar",
                     _ => "GTC 1.0",
                 };
                 self.toast(msg);
@@ -767,65 +969,87 @@ impl App {
     }
 
     fn keyboard(&mut self, ev: Event) {
-        enum Act {
-            None,
-            Save(String),
-            Close,
-            Toast(String, bool),
-        }
-        let mut act = Act::None;
+        let console = self.console_mode();
         let Screen::Keyboard(kb) = &mut self.screen else {
             return;
         };
-        match ev {
-            // Esc cancels outright; B erases a character first, cancels when empty.
-            Event::Back => act = Act::Close,
-            Event::PadBack => {
-                if kb.text.pop().is_none() {
-                    act = Act::Close;
+        if let Some(digits) = &mut kb.unicode {
+            match ev {
+                Event::Back => kb.unicode = None,
+                Event::Backspace => { digits.pop(); }
+                Event::Char(c) if c.is_ascii_hexdigit() && digits.len() < 6 => digits.push(c),
+                Event::Accept | Event::Confirm => {
+                    if let Some(c) = u32::from_str_radix(digits, 16).ok().and_then(char::from_u32) {
+                        kb.unicode = None;
+                        kb.write(c);
+                    } else {
+                        self.error_toast("Escribe un código Unicode válido en hexadecimal.");
+                    }
                 }
+                _ => {}
+            }
+            return;
+        }
+        let accept = match ev {
+            Event::UnicodeStart if !kb.is_confirmation() => {
+                kb.unicode = Some(String::new());
+                false
+            }
+            Event::Back => {
+                self.screen = Screen::Settings;
+                return;
+            }
+            Event::PadBack if kb.text.pop().is_none() => {
+                self.screen = Screen::Settings;
+                return;
             }
             Event::Backspace => {
                 kb.text.pop();
+                false
             }
             Event::Char(c) => {
-                if valid_name(&format!("{}{}", kb.text, c)) {
-                    kb.text.push(c);
-                }
+                kb.write(c);
                 kb.focus_char(c);
+                false
             }
-            Event::Nav(n) => kb.step(n),
-            Event::Confirm => {
-                if kb.press(kb.row, kb.col) == Some(true) {
-                    let t = kb.text.trim().to_owned();
-                    act = if valid_name(&t) {
-                        Act::Save(t)
-                    } else {
-                        Act::Toast("Nombre no válido: 1-16 letras, números o _".into(), true)
-                    };
-                }
+            Event::Nav(n) if console => {
+                kb.step(n);
+                false
             }
-            Event::Accept => {
-                let t = kb.text.trim().to_owned();
-                act = if valid_name(&t) {
-                    Act::Save(t)
-                } else {
-                    Act::Toast("Nombre no válido: 1-16 letras, números o _".into(), true)
-                };
-            }
-            // Y writes a space, X toggles capitals.
-            Event::Info => {
+            Event::Accept => true,
+            Event::Confirm if !console || kb.is_confirmation() => true,
+            Event::Confirm => kb.press(kb.row, kb.col) == Some(true),
+            Event::Info if console => {
                 kb.shift = false;
                 kb.write(' ');
+                false
             }
-            Event::Favorite => kb.shift = !kb.shift,
-            _ => {}
+            Event::Favorite if console => {
+                kb.shift = !kb.shift;
+                false
+            }
+            _ => false,
+        };
+        if !accept {
+            return;
         }
-        match act {
-            Act::None => {}
-            Act::Close => self.screen = Screen::Settings,
-            Act::Toast(t, err) => self.set_toast(t, err),
-            Act::Save(name) => {
+        let invalid = match &kb.target {
+            TextTarget::Username if !valid_name(&kb.text) => Some("Escribe de 1 a 16 letras ASCII, números o _."),
+            TextTarget::Wifi(_) if kb.text.len() < 8 => Some("La contraseña Wi-Fi debe tener al menos 8 bytes."),
+            TextTarget::BluetoothPin(_) if kb.text.is_empty() => Some("Escribe el PIN del dispositivo."),
+            TextTarget::BluetoothPasskey(_) if kb.text.is_empty() => Some("Escribe el código numérico."),
+            _ => None,
+        };
+        if let Some(message) = invalid {
+            self.error_toast(message);
+            return;
+        }
+        let Screen::Keyboard(kb) = std::mem::replace(&mut self.screen, Screen::Settings) else {
+            return;
+        };
+        match kb.target {
+            TextTarget::Username => {
+                let name = kb.text;
                 self.settings.username = name;
                 match self.settings.save() {
                     Ok(()) => {
@@ -834,7 +1058,11 @@ impl App {
                     }
                     Err(e) => self.error_toast(format!("No se pudo guardar: {e}")),
                 }
-                self.screen = Screen::Settings;
+            }
+            TextTarget::Wifi(network) => self.wifi.start(wifi::Action::Toggle(network, Some(kb.text))),
+            TextTarget::BluetoothPin(reply) | TextTarget::BluetoothPasskey(reply)
+            | TextTarget::BluetoothConfirm(_, reply) => {
+                let _ = reply.try_send(kb.text);
             }
         }
     }
@@ -868,6 +1096,12 @@ pub enum RowKind {
     Volume,
     Pad,
     Status,
+    WifiScan,
+    WifiNetwork,
+    WifiNextPage,
+    BluetoothScan,
+    BluetoothDevice,
+    BluetoothNextPage,
 }
 
 /// The exact left-stick gesture filter of the reference: a step is emitted
@@ -1026,7 +1260,8 @@ mod tests {
 
     #[test]
     fn on_screen_keyboard_moves_and_writes() {
-        let mut kb = Keyboard::new(String::new());
+        let (reply, _) = async_channel::bounded(1);
+        let mut kb = Keyboard::for_target(TextTarget::BluetoothPin(reply));
         kb.shift = true;
         kb.press(kb.row, kb.col); // Q mayúscula
         kb.step(Nav::Right);
@@ -1035,6 +1270,7 @@ mod tests {
         kb.step(Nav::Down);
         kb.step(Nav::Down); // row 4, col 0 = Mayús
         kb.press(kb.row, kb.col); // enciende Mayús
+        kb.step(Nav::Right); // Símbolos
         kb.step(Nav::Right); // Espacio
         kb.press(kb.row, kb.col);
         kb.step(Nav::Right);
@@ -1042,6 +1278,30 @@ mod tests {
         assert_eq!(kb.text, "Qw");
         kb.step(Nav::Right); // Aceptar
         assert_eq!(kb.press(kb.row, kb.col), Some(true));
+    }
+
+    #[test]
+    fn physical_keyboard_enters_shifted_symbols_and_unicode() {
+        let mut a = app();
+        let (reply, answer) = async_channel::bounded(1);
+        a.open_field(Keyboard::for_target(TextTarget::BluetoothPin(reply)));
+        let now = Instant::now();
+        for (code, down) in [(42, true), (2, true), (2, false), (42, false)] {
+            for ev in a.translate(Raw::Key { code, down }, now) {
+                a.handle(ev);
+            }
+        }
+        for (code, down) in [(29, true), (42, true), (22, true), (22, false), (42, false), (29, false)] {
+            for ev in a.translate(Raw::Key { code, down }, now) {
+                a.handle(ev);
+            }
+        }
+        for c in "1f642".chars() {
+            a.handle(Event::Char(c));
+        }
+        a.handle(Event::Accept);
+        a.handle(Event::Accept);
+        assert_eq!(answer.try_recv().unwrap(), "!🙂");
     }
 
     #[test]

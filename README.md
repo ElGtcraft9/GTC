@@ -147,10 +147,12 @@ de la cuenta debe tener 1–16 letras, dígitos o `_`.
   expone la ISO en `/media/gtc-install` y pasa `GTC_INSTALLER=1` si la ISO trae
   el marcador `gtc/INSTALLER`.
 - **Rootfs** (`rootfs-overlay/`): Arch Linux mínimo sin escritorio. `/sbin/init`
-  monta lo básico, levanta udev, red (DHCP), D-Bus, Bluetooth y seatd, y
+  monta lo básico, levanta udev, red (DHCP e iwd para Wi-Fi), D-Bus, Bluetooth y seatd, y
   arranca el shell (o el instalador si `GTC_INSTALLER=1`). Al salir, apaga.
   El volumen guardado en Ajustes se aplica a todas las tarjetas ALSA con
-  `/usr/bin/gtc-volume`, y el kernel incluye los códecs HDA, AC'97 y USB audio.
+  `/usr/bin/gtc-volume`. El arranque elige una salida ALSA que se pueda abrir,
+  con prioridad para los altavoces y auriculares analógicos. La salida elegida
+  y los errores de audio de la cinemática se registran en `/var/log/gtc/audio.log`.
 - **Shell GTC** (`shell/`, Rust): dibuja directamente en `/dev/fb0` con
   tiny-skia y fuentes Barlow incrustadas; lee mando, teclado y ratón por
   `evdev`. Al arrancar reproduce `/usr/share/gtc/boot-intro.mp4` con el volumen
@@ -158,9 +160,17 @@ de la cuenta debe tener 1–16 letras, dígitos o `_`.
   Reproduce el tráiler con `ffmpeg` en un hilo (solo se guarda el
   último fotograma) y lo compone con la interfaz en el mismo búfer. Pantallas:
   Inicio (vídeo + selector), Ajustes (Cuenta, Pantalla, Sonido,
-   Control, Red, Acerca de), teclado en pantalla, Energía, aviso de inicio del juego
+  Control, Red, Bluetooth, Acerca de), Energía, aviso de inicio del juego
   e instalador (Intro / Instalando / Listo / Error). El diseño está en
   `DESIGN.md`.
+  El indicador de batería aparece en la barra superior cuando el equipo tiene
+  una. En **Red**, selecciona **Conectar** junto a una red abierta o personal
+  (WPA/WPA2/WPA3) e introduce la contraseña si se pide. En **Bluetooth**,
+  busca el dispositivo y elige **Emparejar** o **Conectar**; la interfaz muestra
+  el PIN o pide confirmar el código cuando hace falta. En modo PC se escribe
+  con el teclado físico: `Alt+Mayús` alterna entre US, Latinoamérica y España,
+  y `Ctrl+Mayús+U` permite introducir un código Unicode hexadecimal. En modo
+  Consola aparece el teclado en pantalla.
 - **Sesión de juego** (`rootfs-overlay/usr/bin/horizon-session`): para el shell
   (suelta `/dev/fb0` y el vídeo), arranca `seatd` + `cage` como compositor
   kiosko y ejecuta Horizon a pantalla completa con
